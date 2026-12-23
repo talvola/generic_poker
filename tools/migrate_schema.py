@@ -30,6 +30,8 @@ ADD_COLUMNS = [
     ("game_session_state", "current_variant_index INTEGER"),
     ("game_session_state", "hands_in_current_variant INTEGER"),
     ("game_session_state", "orbit_size INTEGER"),
+    ("poker_tables", "tournament_id VARCHAR(36)"),  # tournaments (#44)
+    ("transactions", "tournament_id VARCHAR(36)"),  # tournaments (#44)
 ]
 
 CREATE_TABLES = [

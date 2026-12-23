@@ -4341,3 +4341,109 @@ owdown Overlay Styles */
 .btn[hidden] {
     display: none;
 }
+
+/* ---------------------------------------------------------------- Tournaments */
+
+.tournament-hud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+}
+
+.tournament-pill {
+    padding: 0.25rem 0.75rem;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    white-space: nowrap;
+}
+
+.tournament-pill.level {
+    background: rgba(255, 215, 0, 0.18);
+    color: var(--gold);
+    font-weight: 600;
+}
+
+.tournament-pill.level #tournament-clock {
+    font-variant-numeric: tabular-nums;
+    margin-left: 0.35rem;
+    color: #fff;
+}
+
+.tournament-pill.you {
+    background: rgba(44, 90, 160, 0.55);
+    color: #fff;
+}
+
+/* A tournament seat count is "N left", shown in the HUD. */
+body.tournament-table .player-count-badge {
+    display: none;
+}
+
+/* Sits where the ready card does on a cash table. */
+.tournament-notice {
+    position: absolute;
+    bottom: 3%;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: min(92%, 560px);
+    padding: 0.7rem 1.2rem;
+    background: rgba(0, 0, 0, 0.78);
+    backdrop-filter: blur(8px);
+    border-radius: var(--border-radius);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    font-size: 0.95rem;
+}
+
+.tournament-notice.hidden {
+    display: none;
+}
+
+.tournament-notice .btn {
+    flex-shrink: 0;
+    text-decoration: none;
+}
+
+.tournament-prize strong {
+    color: var(--gold);
+}
+
+.tournament-results {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.tournament-results li {
+    display: grid;
+    grid-template-columns: 3.5rem 1fr auto;
+    gap: 0.75rem;
+    padding: 0.4rem 0.25rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.tournament-results li.you {
+    color: var(--gold);
+    font-weight: 600;
+}
+
+.tournament-results li span:last-child {
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1100px) {
+    .tournament-pill {
+        padding: 0.15rem 0.5rem;
+        font-size: 0.8rem;
+    }
+
+    .tournament-notice {
+        font-size: 0.85rem;
+        padding: 0.5rem 0.8rem;
+    }
+}

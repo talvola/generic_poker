@@ -190,6 +190,35 @@ ends with seeded smoke-play (bot hands per structure) — it caught a real PL en
 one; keep it on for saves. UI surfaces show `variant_display` (server-computed), never the raw
 sentinel.
 
+### Tournaments (sit-and-go; #44-#49, plan in #57)
+
+- **Pure logic** lives in `src/generic_poker/tournament/` (no Flask): `TournamentDirector` owns
+  the gap between hands (busts, places, prizes, level changes, "may this table deal?"),
+  `BlindStructure` loads `data/tournament_structures/*.json`, `game_kwargs()` turns a level into
+  engine `Game` kwargs for any variant (NL/PL blinds, Limit, stud, antes-only). Stakes live on the
+  `Game`, so a new level = a new `Game` via `GameSession.replace_game()` (also used by mixed rotation).
+- **Online glue** is `services/tournament_manager.py`: a tournament table is an ordinary `PokerTable`
+  with `tournament_id` set + a normal `GameSession`. Hands are dealt ONLY by
+  `tournament_manager.deal_next_hand()` (background task after each hand); `_start_hand_when_ready`,
+  `set_ready`, `fill_bots`, `join_table`, `rebuy` all refuse tournament tables.
+  `_handle_hand_completion()` hands off to `tournament_manager.on_hand_complete()` and returns.
+- **Money boundary:** tournament chips are never bankroll. Only buy-in / refund / prize touch
+  `User.bankroll` (`Transaction.TYPE_TOURNAMENT_*`). A tournament `TableAccess.current_stack` is
+  always 0 (`update_player_stack` no-ops), so no cash-out path can pay chips out. Bots are
+  house-funded entries (`TournamentEntry.is_bot`): they count toward the prize pool, their prizes go nowhere.
+- **Clock:** tournaments always run an action clock + time bank (`TOURNAMENT_ACTION_SECONDS` etc.),
+  independent of `ACTION_TIMEOUT_ENABLED`. Armed from `broadcast_game_state_update`; a timeout
+  checks/folds and sits the player out (blinded off, seat kept). Leaving/disconnecting = sitting out.
+- A restart loses live tournaments; `recover_interrupted()` refunds them at startup until #55.
+- `tools/tournament_sim.py` plays whole tournaments offline with chip-conservation invariants —
+  persistent short stacks found a dozen engine bugs the cash arena never hits. Run it after
+  touching betting/pots/showdown. Tests: `tests/integration/test_tournament_online.py` drives the
+  online layer with `tournament_manager.auto_schedule = False` (no timers, no bot loop).
+- Engine additions: `Game(ante_style="big_blind"|"traditional")`; BB ante is **dead money**
+  (`Pot.add_dead_ante`); pots are re-layered canonically at hand end (`Pot.settle`).
+- ⚠️ A hand can finish INSIDE `_begin_hand` (everyone all-in from the blinds). `_begin_hand` now
+  calls `_handle_hand_completion` itself in that case — keep that when touching hand start.
+
 ### Key Schema Elements
 
 **Deck Types:** `standard` (52), `short_6a` (36), `short_ta` (20), `short_27_ja` (40)

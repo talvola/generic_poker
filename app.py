@@ -21,6 +21,7 @@ from src.online_poker.routes.game_routes import game_bp
 from src.online_poker.routes.lobby_routes import lobby_bp, register_lobby_socket_events
 from src.online_poker.routes.table_routes import table_bp
 from src.online_poker.routes.test_routes import test_bp
+from src.online_poker.routes.tournament_routes import tournament_bp
 from src.online_poker.services.websocket_manager import init_websocket_manager
 
 
@@ -90,6 +91,23 @@ def _cleanup_stale_sessions(app):
             db.session.rollback()
         except Exception as rollback_err:
             print(f"Warning: Failed to rollback: {rollback_err}")
+
+
+def _refund_interrupted_tournaments(app):
+    """A restart loses every live game, tournaments included. Until they can be
+    resumed (GitHub #55), refund the ones that were in progress."""
+    try:
+        from src.online_poker.services.tournament_manager import tournament_manager
+
+        count = tournament_manager.recover_interrupted()
+        if count:
+            print(f"Refunded {count} tournament(s) interrupted by a restart")
+    except Exception as e:
+        print(f"Warning: Failed to refund interrupted tournaments: {e}")
+        with contextlib.suppress(Exception):
+            from src.online_poker.database import db
+
+            db.session.rollback()
 
 
 def _table_sweep_loop(app, socketio, interval_minutes):
@@ -163,6 +181,7 @@ def create_app(config_class=Config):
     app.register_blueprint(table_bp, url_prefix="/table")
     app.register_blueprint(game_bp, url_prefix="/game")
     app.register_blueprint(admin_bp, url_prefix="/admin")
+    app.register_blueprint(tournament_bp)
     if app.config.get("ENABLE_TEST_ROUTES"):
         # Unauthenticated state-reset routes for E2E tests; never in production (GitHub #4)
         app.register_blueprint(test_bp)
@@ -210,6 +229,7 @@ def create_app(config_class=Config):
     with app.app_context():
         create_tables()
         _cleanup_stale_sessions(app)
+        _refund_interrupted_tournaments(app)
 
     # Periodically delete empty, idle tables so the lobby doesn't fill with
     # abandoned ones (GitHub #11). Off when the interval is 0 (tests).

@@ -129,6 +129,10 @@ class TableAccessManager:
             if not table:
                 return False, "Table not found", None
 
+            # Tournament seats are handed out by the tournament, never bought.
+            if table.tournament_id:
+                return False, "This is a tournament table. Register for the tournament to play.", None
+
             user_manager = UserManager()
             user = user_manager.get_user_by_id(user_id)
             if not user:
@@ -291,6 +295,8 @@ class TableAccessManager:
             table = TableManager.get_table_by_id(table_id)
             if not table:
                 return False, "Table not found", 0
+            if table.tournament_id:
+                return False, "You cannot add chips in a tournament", 0
             access = TableAccessManager.get_user_access(user_id, table_id)
             if not access or access.is_spectator or access.seat_number is None:
                 return False, "You are not seated at this table", 0
@@ -473,6 +479,11 @@ class TableAccessManager:
 
             if not access_record:
                 return False
+
+            # Tournament chips are not money: the seat record's stack stays 0 so
+            # that no cash-out path (leave, kick, cleanup) can ever pay them out.
+            if access_record.table and access_record.table.tournament_id:
+                return True
 
             access_record.update_stack(new_stack)
             db.session.commit()

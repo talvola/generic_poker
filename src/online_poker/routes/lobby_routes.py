@@ -32,7 +32,11 @@ def get_tables():
     """Get list of active tables."""
     try:
         # Get all public tables
-        tables = db.session.query(PokerTable).filter(PokerTable.is_private == False).all()
+        tables = (
+            db.session.query(PokerTable)
+            .filter(PokerTable.is_private == False, PokerTable.tournament_id.is_(None))
+            .all()
+        )
 
         table_list = []
         for table in tables:

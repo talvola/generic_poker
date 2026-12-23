@@ -25,6 +25,10 @@ class ActivePot:
     cap_amount: int = 0  # Maximum bet allowed if capped
     order: int = 0  # Order of creation (for side pots)
     closed: bool = False  # True when betting round ends
+    # Chips in this pot that belong to no player's wager (a big-blind ante).
+    # They count toward ``amount`` but not toward anyone's ``player_bets``, so
+    # they never raise the level a short all-in has to match.
+    dead_money: int = 0
 
     def name(self) -> str:
         """Return descriptive name of pot."""
@@ -72,6 +76,11 @@ class Pot:
         self.total_antes: dict[str, int] = {}  # Track total contributed by each player in antes
         self.is_all_in: dict[str, bool] = {}  # Track all-in status
         self.ante_total: int = 0  # New field for antes
+        # Ground truth for settling the hand: every chip each player has put in
+        # (bets, blinds, their own antes), plus chips that belong to no wager.
+        self.hand_contributions: dict[str, int] = {}
+        self.dead_total: int = 0
+        self._settled = False
 
         # Create initial round
         self._create_new_round()
@@ -134,6 +143,9 @@ class Pot:
         self.total_antes.clear()
         self.is_all_in.clear()
         self.ante_total = 0
+        self.hand_contributions.clear()
+        self.dead_total = 0
+        self._settled = False
         self._create_new_round()
         self.current_round = 1
 
@@ -157,7 +169,7 @@ class Pot:
         if is_ante:
             pot.player_antes[bet.player_id] = pot.player_antes.get(bet.player_id, 0) + amount
         # Recalculate pot amount
-        pot.amount = sum(pot.player_bets.values())
+        pot.amount = sum(pot.player_bets.values()) + pot.dead_money
         # Update player sets
         if bet.player_id not in pot.excluded_players:
             pot.eligible_players.add(bet.player_id)
@@ -183,7 +195,7 @@ class Pot:
         if will_have < pot.cap_amount:
             pot.player_bets[bet.player_id] = will_have
             pot.eligible_players.add(bet.player_id)
-            pot.amount = sum(pot.player_bets.values())
+            pot.amount = sum(pot.player_bets.values()) + pot.dead_money
             side_pot = self._restructure_pot(pot, will_have)
             if side_pot:
                 if bet.is_all_in:
@@ -286,7 +298,7 @@ class Pot:
                 pot.player_bets[player_id] = target_amount
 
         # Update main pot
-        pot.amount = sum(pot.player_bets.values())
+        pot.amount = sum(pot.player_bets.values()) + pot.dead_money
         pot.current_bet = target_amount  # Set to the all-in amount
         pot.cap_amount = target_amount
         pot.capped = True  # Mark the pot as capped
@@ -312,6 +324,28 @@ class Pot:
             closed=False,
         )
         return side_pot
+
+    def add_dead_ante(self, player_id: str, amount: int, is_all_in: bool) -> None:
+        """Add an ante posted by one player on behalf of the table (big-blind ante).
+
+        The chips are dead money in the main pot: whoever wins the main pot wins
+        them, and they are not part of the poster's own wager. Counting them as
+        the poster's bet would let an opponent who is all-in for less "fail to
+        cover" the ante, stranding the difference in a side pot nobody can win.
+        """
+        if amount <= 0:
+            return
+        main_pot = self.round_pots[-1].main_pot
+        main_pot.dead_money += amount
+        main_pot.amount += amount
+        self.dead_total += amount
+        main_pot.eligible_players.add(player_id)
+        if is_all_in:
+            main_pot.active_players.discard(player_id)
+        else:
+            main_pot.active_players.add(player_id)
+        self.ante_total += amount
+        self.is_all_in[player_id] = is_all_in
 
     def add_bet(
         self, player_id: str, total_amount: int, is_all_in: bool, stack_before: int, is_ante: bool = False
@@ -360,6 +394,7 @@ class Pot:
             )
 
             # Update ante tracking
+            self.hand_contributions[player_id] = self.hand_contributions.get(player_id, 0) + amount_to_add
             self.ante_total += amount_to_add
             self.total_antes[round_key] = self.total_antes.get(round_key, 0) + amount_to_add
             self.total_bets[round_key] = self.total_bets.get(round_key, 0) + amount_to_add
@@ -391,6 +426,7 @@ class Pot:
             new_total=total_amount,
         )
 
+        self.hand_contributions[player_id] = self.hand_contributions.get(player_id, 0) + amount_to_add
         remaining_amount = amount_to_add
         processed_pots = []  # Track which pots we've handled
 
@@ -451,6 +487,91 @@ class Pot:
         # Update player tracking
         self.total_bets[round_key] = prev_total + amount_to_add  # 1 + 3 = 4
         self.is_all_in[player_id] = is_all_in
+
+    def settle(self, live_ids: set[str]) -> None:
+        """Rebuild the main and side pots from what each player actually put in.
+
+        Called once when the hand is decided (showdown or everyone else folded),
+        before any pot is awarded. The pots built incrementally during betting
+        can drift when several players are all-in for different amounts, or
+        all-in out of order; awarding from those loses or misdirects chips.
+        This is the textbook layering and always accounts for every chip:
+
+          * each distinct contribution among the players still in the hand is
+            a level; the pot between two levels is contested by the players
+            who reached the upper one;
+          * dead money (a big-blind ante, a bought card) goes to the main pot;
+          * the main pot is the lowest layer, so every live player is eligible.
+
+        Args:
+            live_ids: players who have not folded.
+        """
+        if self._settled:
+            return
+        self._settled = True
+        contributions = {pid: amount for pid, amount in self.hand_contributions.items() if amount > 0}
+        if not contributions and self.dead_total <= 0:
+            return
+        live = set(live_ids)
+        levels = sorted({contributions[pid] for pid in live if pid in contributions})
+
+        layers: list[tuple[int, set[str], dict[str, int]]] = []
+        previous = 0
+        for level in levels:
+            bets = {
+                pid: min(amount, level) - min(amount, previous)
+                for pid, amount in contributions.items()
+                if min(amount, level) > min(amount, previous)
+            }
+            eligible = {pid for pid in live if contributions.get(pid, 0) >= level}
+            layers.append((sum(bets.values()), eligible, bets))
+            previous = level
+        # Chips above the highest live contribution (only possible if a player
+        # folded with more in than anyone left) stay with the top pot.
+        overflow = {pid: amount - previous for pid, amount in contributions.items() if amount > previous}
+        if not layers:
+            layers.append((0, set(live), {}))
+        if overflow:
+            amount, eligible, bets = layers[-1]
+            for pid, extra in overflow.items():
+                bets[pid] = bets.get(pid, 0) + extra
+            layers[-1] = (amount + sum(overflow.values()), eligible, bets)
+
+        # Merge neighbouring layers contested by the same players.
+        merged: list[tuple[int, set[str], dict[str, int]]] = []
+        for amount, eligible, bets in layers:
+            if merged and merged[-1][1] == eligible:
+                prev_amount, _, prev_bets = merged[-1]
+                for pid, chips in bets.items():
+                    prev_bets[pid] = prev_bets.get(pid, 0) + chips
+                merged[-1] = (prev_amount + amount, eligible, prev_bets)
+            else:
+                merged.append((amount, eligible, dict(bets)))
+
+        def build(index: int, amount: int, eligible: set[str], bets: dict[str, int], dead: int = 0) -> ActivePot:
+            return ActivePot(
+                amount=amount + dead,
+                current_bet=0,
+                eligible_players=set(eligible),
+                active_players=set(),
+                excluded_players=set(),
+                player_bets=bets,
+                player_antes={},
+                main_pot=index == 0,
+                capped=True,
+                cap_amount=0,
+                order=index,
+                closed=True,
+                dead_money=dead,
+            )
+
+        current = self.round_pots[-1]
+        main_amount, main_eligible, main_bets = merged[0]
+        # Every live player contests the main pot (it may hold only dead money).
+        current.main_pot = build(0, main_amount, main_eligible | live, main_bets, dead=self.dead_total)
+        current.side_pots = [
+            build(i, amount, eligible, bets) for i, (amount, eligible, bets) in enumerate(merged[1:], start=1)
+        ]
 
     def award_to_winners(self, winners: list[Player], side_pot_index: int | None = None) -> None:
         if not winners:

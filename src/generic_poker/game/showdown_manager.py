@@ -40,16 +40,105 @@ class ShowdownManager:
         if not active_players:
             return GameResult(pots=[], hands={}, winning_hands=[], is_complete=True)
 
+        # Rebuild main/side pots from actual contributions before awarding.
+        self.betting.settle_pots()
+
+        # What the hand is owed and what the players hold now, so anything the
+        # handlers below leave unpaid can be found exactly.
+        total_pot = self._hand_total()
+        stacks_before = sum(p.stack for p in self.table.players.values()) if total_pot else 0
+
         # Check if using declarations mode
         if self.rules.showdown.declaration_mode == "declare":
-            return self._handle_showdown_with_declare()
-
+            result = self._handle_showdown_with_declare()
         # Check if we have player-specific conditions (like player_hand_size)
-        if self._has_player_specific_conditions():
-            return self._handle_player_specific_showdown(active_players)
+        elif self._has_player_specific_conditions():
+            result = self._handle_player_specific_showdown(active_players)
+        else:
+            # Standard showdown processing for global conditions
+            result = self._handle_standard_showdown(active_players)
 
-        # Standard showdown processing for global conditions
-        return self._handle_standard_showdown(active_players)
+        paid = sum(p.stack for p in self.table.players.values()) - stacks_before if total_pot else 0
+        if total_pot > 0 and paid < total_pot:
+            self._sweep_unawarded_pots(result, active_players, total_pot - paid)
+        elif total_pot > 0 and paid > total_pot:
+            logger.error(f"Showdown paid out ${paid} from a ${total_pot} pot")
+        return result
+
+    def _hand_total(self) -> int:
+        """Every chip put into this hand, from the pot's contribution ledger
+        (0 when the betting manager keeps none, e.g. a test double)."""
+        pot = getattr(self.betting, "pot", None)
+        contributions = getattr(pot, "hand_contributions", None)
+        if not isinstance(contributions, dict):
+            return 0
+        return sum(contributions.values()) + pot.dead_total
+
+    def _sweep_unawarded_pots(self, result: GameResult, active_players: list[Player], unpaid: int) -> None:
+        """Award whatever the hand still owes once every hand type has been paid.
+
+        Split-pot awards are decided per hand type across the whole table, so a
+        pot can be left half-paid: e.g. a hi-lo side pot whose only eligible
+        player wins high but has no qualifying low, while someone else took the
+        low half of the main pot. The unclaimed share belongs to whoever did win
+        part of *that* pot. Chips never stay behind in a finished hand.
+
+        Args:
+            unpaid: chips contributed to the hand that no player has received.
+        """
+        by_id = {p.id: p for p in active_players}
+        indexes = [None, *range(self.betting.get_side_pot_count())]
+
+        def leftover(index: int | None) -> int:
+            return self.betting.get_main_pot_amount() if index is None else self.betting.get_side_pot_amount(index)
+
+        if sum(max(0, leftover(i)) for i in indexes) != unpaid:
+            # The pots' own books disagree with the players' stacks (a handler
+            # paid winners directly). Trust the stacks: pay the shortfall to
+            # the main-pot winners rather than whatever the pots claim to hold.
+            winner_ids = list(
+                dict.fromkeys(pid for pot in result.pots if pot.pot_type == "main" for pid in pot.winners)
+            )
+            winners = [by_id[pid] for pid in winner_ids if pid in by_id] or list(active_players)
+            logger.warning(f"${unpaid} left unpaid at showdown; awarding to {[w.name for w in winners]}")
+            share, extra = divmod(unpaid, len(winners))
+            for i, winner in enumerate(winners):
+                winner.stack += share + (1 if i < extra else 0)
+            result.pots.append(
+                PotResult(amount=unpaid, winners=[w.id for w in winners], pot_type="main", hand_type="Unclaimed")
+            )
+            return
+
+        for index in indexes:
+            amount = leftover(index)
+            if amount <= 0:
+                continue
+            pot_type = "main" if index is None else "side"
+            prior = [
+                pot
+                for pot in result.pots
+                if pot.pot_type == pot_type and (index is None or pot.side_pot_index == index)
+            ]
+            if index is None:
+                eligible_ids = set(by_id)
+            else:
+                eligible_ids = set(self.betting.get_side_pot_eligible_players(index)) & set(by_id)
+            winner_ids = list(dict.fromkeys(pid for pot in prior for pid in pot.winners if pid in by_id))
+            if not winner_ids:
+                winner_ids = sorted(eligible_ids) or sorted(by_id)
+            winners = [by_id[pid] for pid in winner_ids]
+            logger.info(f"Awarding ${amount} left unclaimed in the {pot_type} pot to {[w.name for w in winners]}")
+            self.betting.award_pots(winners, index, amount)
+            result.pots.append(
+                PotResult(
+                    amount=amount,
+                    winners=winner_ids,
+                    pot_type=pot_type,
+                    hand_type=prior[0].hand_type if prior else "Unclaimed",
+                    side_pot_index=index,
+                    eligible_players=eligible_ids,
+                )
+            )
 
     def _has_player_specific_conditions(self) -> bool:
         """Check if any conditional best hands use player-specific conditions."""
@@ -808,9 +897,9 @@ class ShowdownManager:
             is_complete=True,
         )
 
-        # Sanity check - verify total pot amounts match
+        # Shares left unclaimed here are awarded by _sweep_unawarded_pots().
         if game_result.total_pot != total_pot:
-            logger.warning(f"Pot amount mismatch: {game_result.total_pot} vs {total_pot}")
+            logger.debug(f"Pot not fully awarded yet: {game_result.total_pot} of {total_pot}")
 
         return game_result
 
@@ -1056,9 +1145,14 @@ class ShowdownManager:
         """Handle the case when all but one player folds."""
         logger.info("All but one player folded - hand complete")
 
+        # Everything goes to the last player standing: settling folds every
+        # chip into pots that player is eligible for.
+        self.betting.settle_pots()
         total_pot = self.betting.get_total_pot()
 
         self.betting.award_pots(active_players)
+        for side_pot_index in range(self.betting.get_side_pot_count()):
+            self.betting.award_pots(active_players, side_pot_index)
 
         hand_results = {}
         for player in active_players:
@@ -1099,6 +1193,9 @@ class ShowdownManager:
         active_players = [p for p in self.table.players.values() if p.is_active]
         if not active_players:
             return GameResult(pots=[], hands={}, winning_hands=[], is_complete=True)
+
+        # Rebuild main/side pots from actual contributions before awarding.
+        self.betting.settle_pots()
 
         # Get showdown rules
         showdown_rules = self.rules.showdown

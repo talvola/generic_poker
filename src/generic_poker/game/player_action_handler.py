@@ -718,6 +718,12 @@ class PlayerActionHandler:
         self.game.skip_betting_players_unable_to_act()
         if round_complete:
             return ActionResult(success=True, advance_step=True)
+        if self.game.state == GameState.BETTING and self.game.current_player is None:
+            # Nobody is left who can act (everyone else is all-in and the last
+            # player owes nothing): the round is over even though not every
+            # player "acted". Without this the caller waits forever on a turn
+            # that belongs to no one.
+            return ActionResult(success=True, advance_step=True)
         return ActionResult(success=True)
 
     def _calculate_bet_amounts(
@@ -826,7 +832,9 @@ class PlayerActionHandler:
                 )
                 return ActionResult(success=False, error=f"Invalid bring-in amount: ${amount}")
             logger.info(f"{player.name} brings in for ${amount}")
-            self._place_bet(player_id, amount, amount, BetType.BRING_IN, is_forced=True)
+            # A player with less than the bring-in is all-in for what they have;
+            # the bring-in still stands at its full amount for everyone else.
+            self._place_bet(player_id, amount, min(amount, player.stack), BetType.BRING_IN, is_forced=True)
             self.game.bring_in_player_id = player_id  # Record bring-in player
             result = self._advance_player_if_needed(manage_player, False)
             if is_bring_in_step:
@@ -961,7 +969,10 @@ class PlayerActionHandler:
 
             # Pay the protection fee (treated as ante)
             player.stack -= cost
-            self.game.betting.place_bet(player_id, cost, player.stack + cost, is_forced=True, is_ante=True)
+            # Dead money: the fee buys a card, it is not a wager others must match.
+            self.game.betting.place_bet(
+                player_id, cost, player.stack + cost, is_forced=True, is_ante=True, dead_ante=True
+            )
 
             # Flip the card face up
             decision["card"].visibility = Visibility.FACE_UP
@@ -1529,7 +1540,8 @@ class PlayerActionHandler:
 
         # Pay the cost directly to pot (like an ante, not a bet)
         player.stack -= cost
-        self.game.betting.place_bet(player.id, cost, player.stack + cost, is_forced=True, is_ante=True)
+        # Dead money: it buys a card, it is not a wager others must match.
+        self.game.betting.place_bet(player.id, cost, player.stack + cost, is_forced=True, is_ante=True, dead_ante=True)
         logger.info(f"{player.name} pays ${cost} to buy a card")
 
         # Deal replacement card

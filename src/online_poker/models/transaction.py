@@ -25,6 +25,9 @@ class Transaction(db.Model):
     # Optional table reference
     table_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("poker_tables.id"))
 
+    # Optional tournament reference (buy-ins, refunds and prizes)
+    tournament_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+
     # Timestamp
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -41,6 +44,9 @@ class Transaction(db.Model):
     TYPE_RAKE = "rake_deduction"
     TYPE_BONUS = "bonus_credit"
     TYPE_ADJUSTMENT = "manual_adjustment"
+    TYPE_TOURNAMENT_BUYIN = "tournament_buyin"
+    TYPE_TOURNAMENT_REFUND = "tournament_refund"
+    TYPE_TOURNAMENT_PRIZE = "tournament_prize"
 
     def __init__(self, user_id: str, amount: int, transaction_type: str, description: str, table_id: str | None = None):
         """Initialize transaction."""

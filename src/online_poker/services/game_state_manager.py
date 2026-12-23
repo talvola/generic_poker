@@ -47,8 +47,16 @@ class GameStateManager:
                 return GameStateManager._generate_waiting_state(table_id, viewer_id, is_spectator)
 
             # Get table players
+            from ..services.tournament_manager import tournament_manager
+
+            # Cash tables (the common case) skip this without touching the DB.
+            is_tournament = table_id in tournament_manager.table_tournaments or isinstance(
+                getattr(session.table, "tournament_id", None), str
+            )
+            tournament_info = tournament_manager.table_view(table_id, viewer_id) if is_tournament else None
+
             table_players = TableAccessManager.get_table_players(table_id)
-            if not table_players:
+            if not table_players and not tournament_info:
                 logger.warning(f"No players found for table {table_id}")
                 return None
 
@@ -109,6 +117,8 @@ class GameStateManager:
 
             # Get table information
             table_info = GameStateManager._get_table_info(session)
+            if tournament_info:
+                table_info["tournament"] = tournament_info
 
             # Send a countdown time_limit only when action timeouts are actually
             # enabled. With timeouts off (the default), there is no auto-action, so
@@ -117,7 +127,9 @@ class GameStateManager:
             try:
                 from flask import current_app
 
-                if current_app.config.get("ACTION_TIMEOUT_ENABLED", False):
+                if tournament_info:
+                    time_limit = None  # the tournament block carries its own clock
+                elif current_app.config.get("ACTION_TIMEOUT_ENABLED", False):
                     time_limit = current_app.config.get("ACTION_TIMEOUT_SECONDS", 30)
                 else:
                     time_limit = None

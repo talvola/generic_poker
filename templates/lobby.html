@@ -64,6 +64,9 @@
                             <i class="icon-plus"></i>
                             Create Table
                         </button>
+                        <button id="create-tournament-btn" class="btn btn-primary btn-large">
+                            Create Tournament
+                        </button>
                         <button id="join-private-btn" class="btn btn-secondary btn-large">
                             <i class="icon-key"></i>
                             Join Private Table
@@ -72,6 +75,17 @@
                             <i class="icon-refresh"></i>
                             Refresh
                         </button>
+                    </div>
+                </section>
+
+                <!-- Tournaments -->
+                <section class="table-list tournament-list" id="tournament-section">
+                    <div class="table-header">
+                        <h2>Tournaments</h2>
+                        <div class="table-count">Sit &amp; Go &middot; starts when full, or when its creator fills the seats with bots</div>
+                    </div>
+                    <div class="tournament-grid" id="tournament-grid">
+                        <div class="tournament-empty">No tournaments are open. Create one and bots will fill the empty seats.</div>
                     </div>
                 </section>
 
@@ -401,6 +415,79 @@
         </div>
     </div>
 
+    <!-- Create Tournament Modal -->
+    <div id="create-tournament-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Create Sit &amp; Go Tournament</h3>
+                <button class="modal-close" onclick="closeModal('create-tournament-modal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <form id="create-tournament-form">
+                    <div class="form-group">
+                        <label for="tournament-name">Tournament Name:</label>
+                        <input type="text" id="tournament-name" required maxlength="60" placeholder="Friday Night Sit &amp; Go">
+                    </div>
+                    <div class="form-group">
+                        <label for="tournament-variant">Game:</label>
+                        <input type="text" id="tournament-variant-search" class="variant-search"
+                               placeholder="Search 300+ games..." autocomplete="off">
+                        <select id="tournament-variant" required></select>
+                    </div>
+                    <div class="tournament-form-row">
+                        <div class="form-group">
+                            <label for="tournament-betting">Betting:</label>
+                            <select id="tournament-betting" required></select>
+                        </div>
+                        <div class="form-group">
+                            <label for="tournament-seats">Players:</label>
+                            <select id="tournament-seats" required></select>
+                        </div>
+                        <div class="form-group">
+                            <label for="tournament-buyin">Buy-in ($):</label>
+                            <input type="number" id="tournament-buyin" min="0" max="1000000" step="1" value="100" required>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="tournament-structure">Blind Structure:</label>
+                        <select id="tournament-structure" required></select>
+                        <small class="tournament-hint" id="tournament-structure-hint"></small>
+                    </div>
+                    <div class="form-group" id="tournament-ante-group">
+                        <label for="tournament-ante-style">Antes:</label>
+                        <select id="tournament-ante-style">
+                            <option value="big_blind">Big blind ante (the big blind pays for the table)</option>
+                            <option value="traditional">Traditional (every player antes)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="tournament-check">
+                            <input type="checkbox" id="tournament-allow-bots" checked>
+                            Allow bots to fill empty seats (each bot's buy-in goes into the prize pool)
+                        </label>
+                    </div>
+                    <p class="tournament-hint" id="tournament-prize-preview"></p>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('create-tournament-modal')">Cancel</button>
+                <button type="submit" form="create-tournament-form" class="btn btn-primary">Create &amp; Register</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tournament Details Modal -->
+    <div id="tournament-details-modal" class="modal">
+        <div class="modal-content" style="max-width: 640px;">
+            <div class="modal-header">
+                <h3 id="tournament-details-title">Tournament</h3>
+                <button class="modal-close" onclick="closeModal('tournament-details-modal')">&times;</button>
+            </div>
+            <div class="modal-body" id="tournament-details-body"></div>
+            <div class="modal-footer" id="tournament-details-actions"></div>
+        </div>
+    </div>
+
     <!-- Game Rules Modal -->
     <div id="game-rules-modal" class="modal">
         <div class="modal-content" style="max-width: 520px;">
@@ -431,5 +518,6 @@
     </script>
     <script src="{{ url_for('static', filename='js/rules-card.js') }}?v={{ asset_version }}"></script>
     <script src="{{ url_for('static', filename='js/lobby.js') }}?v={{ asset_version }}"></script>
+    <script src="{{ url_for('static', filename='js/lobby-tournaments.js') }}?v={{ asset_version }}"></script>
 </body>
 </html>

@@ -9,6 +9,7 @@ from .game_session_state import GameSessionState
 from .table import PokerTable
 from .table_access import TableAccess
 from .table_config import TableConfig
+from .tournament import Tournament, TournamentEntry
 from .transaction import Transaction
 from .user import User
 
@@ -26,4 +27,6 @@ __all__ = [
     "DisabledVariant",
     "CustomMix",
     "CustomVariant",
+    "Tournament",
+    "TournamentEntry",
 ]

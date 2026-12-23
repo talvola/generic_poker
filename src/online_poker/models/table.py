@@ -54,6 +54,11 @@ class PokerTable(db.Model):
     raise_cap_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
     hand_cap_bb: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # Set when this table belongs to a tournament. Such a table is not a cash
+    # table: nobody joins, leaves with chips, rebuys or is cashed out through
+    # the cash paths, and it is hidden from the cash lobby.
+    tournament_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     last_activity: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
@@ -83,6 +88,7 @@ class PokerTable(db.Model):
         custom_mix_config: str | None = None,
         custom_variant_config: str | None = None,
         is_mixed_game: bool = False,
+        tournament_id: str | None = None,
     ):
         """Initialize poker table."""
         self.name = name
@@ -98,6 +104,7 @@ class PokerTable(db.Model):
         self.custom_mix_config = custom_mix_config
         self.custom_variant_config = custom_variant_config
         self.is_mixed_game = is_mixed_game
+        self.tournament_id = tournament_id
 
         if is_private:
             self.invite_code = self._generate_invite_code()

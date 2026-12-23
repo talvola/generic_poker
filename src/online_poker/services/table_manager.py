@@ -508,7 +508,7 @@ class TableManager:
         try:
             tables = (
                 db.session.query(PokerTable)
-                .filter(PokerTable.is_private == False)
+                .filter(PokerTable.is_private == False, PokerTable.tournament_id.is_(None))
                 .order_by(PokerTable.created_at.desc())
                 .all()
             )
@@ -727,6 +727,12 @@ class TableManager:
             for table in db.session.query(PokerTable).all():
                 if table.creator_id in admin_ids or not table.is_inactive(idle_minutes):
                     continue
+                if table.tournament_id:
+                    from ..services.tournament_manager import tournament_manager
+
+                    if tournament_manager.is_running_at(table.id):
+                        continue  # a tournament in progress owns this table
+                    tournament_manager.forget_table(table.id)
                 seated = (
                     db.session.query(TableAccess)
                     .filter(

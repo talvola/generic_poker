@@ -2259,3 +2259,226 @@ to-assign option styling for modal */
     border-radius: 3px;
     font-size: 0.78rem;
 }
+
+/* ---------------------------------------------------------------- Tournaments */
+
+.tournament-list {
+    margin-bottom: 1.5rem;
+}
+
+.tournament-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 1rem;
+}
+
+.tournament-empty {
+    grid-column: 1 / -1;
+    color: var(--secondary-color);
+}
+
+.tournament-card {
+    background: white;
+    border: 1px solid var(--border-color);
+    border-left: 4px solid var(--gold);
+    border-radius: var(--border-radius);
+    padding: 1rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.tournament-card.state-running {
+    border-left-color: var(--success-color);
+}
+
+.tournament-card.state-finished {
+    border-left-color: var(--secondary-color);
+    opacity: 0.85;
+}
+
+.tournament-card.mine {
+    box-shadow: 0 0 0 2px rgba(44, 90, 160, 0.25);
+}
+
+.tournament-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+}
+
+.tournament-name {
+    font-weight: 600;
+    font-size: 1.05rem;
+    color: var(--dark-color);
+    overflow-wrap: anywhere;
+}
+
+.tournament-state {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.15rem 0.5rem;
+    border-radius: 10px;
+    background: var(--light-color);
+    color: var(--secondary-color);
+}
+
+.state-registering .tournament-state {
+    background: #fff4cc;
+    color: #7a5b00;
+}
+
+.state-running .tournament-state {
+    background: #d9f2df;
+    color: #17642b;
+}
+
+.tournament-game {
+    color: var(--secondary-color);
+    font-size: 0.9rem;
+}
+
+.tournament-facts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.35rem 1rem;
+    margin: 0;
+}
+
+.tournament-facts dt {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--secondary-color);
+}
+
+.tournament-facts dd {
+    margin: 0;
+    font-weight: 600;
+    color: var(--dark-color);
+    font-size: 0.92rem;
+}
+
+.tournament-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: auto;
+}
+
+.tournament-form-row {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    gap: 0.75rem;
+}
+
+.tournament-hint {
+    display: block;
+    margin-top: 0.35rem;
+    color: var(--secondary-color);
+    font-size: 0.85rem;
+}
+
+.form-group label.tournament-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    font-weight: normal;
+}
+
+.form-group .tournament-check input {
+    width: auto;
+    margin-top: 0.2rem;
+}
+
+.tournament-summary,
+.tournament-now {
+    color: var(--dark-color);
+    margin-bottom: 0.75rem;
+}
+
+.tournament-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.25rem;
+}
+
+.tournament-columns h4 {
+    margin: 0.75rem 0 0.4rem;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--secondary-color);
+}
+
+.tournament-columns h4:first-child {
+    margin-top: 0;
+}
+
+.tournament-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: var(--border-radius);
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.tournament-rows li {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.9rem;
+    color: var(--dark-color);
+}
+
+.tournament-rows li span:first-child {
+    flex-shrink: 0;
+}
+
+.tournament-rows li + li {
+    border-top: 1px solid var(--border-color);
+}
+
+.tournament-rows li.you,
+.tournament-rows li.current {
+    background: #eaf1fb;
+    font-weight: 600;
+}
+
+.tournament-levels {
+    max-height: 180px;
+}
+
+.tournament-bot {
+    font-size: 0.7rem;
+    color: var(--secondary-color);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0 0.35rem;
+    margin-left: 0.25rem;
+}
+
+#tournament-details-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    justify-content: flex-end;
+}
+
+@media (max-width: 600px) {
+    .tournament-form-row,
+    .tournament-columns {
+        grid-template-columns: 1fr;
+    }
+
+    .tournament-grid {
+        grid-template-columns: 1fr;
+    }
+}

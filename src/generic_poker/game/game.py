@@ -22,6 +22,10 @@ from generic_poker.game.table import Player, Position, Table
 logger = logging.getLogger(__name__)
 
 
+# Who posts the ante in a blinds game (GitHub #52).
+ANTE_STYLES = ("big_blind", "traditional")
+
+
 class Game:
     """
     Controls game flow and state.
@@ -58,6 +62,8 @@ class Game:
         max_raises_override: int | None = None,  # Limit: override bet+N raise cap
         unlimited_raises: bool = False,  # Limit: disable the raise cap entirely
         hand_cap: int = 0,  # NL/PL: max chips a player may lose per hand (0 = off)
+        # Blinds games only: who posts the ante (GitHub #52)
+        ante_style: str = "big_blind",
     ):
         """
         Initialize new game.
@@ -114,6 +120,13 @@ class Game:
         else:
             self.bring_in = bring_in
         self.ante = ante
+        if ante_style not in ANTE_STYLES:
+            raise ValueError(f"Unknown ante style {ante_style!r}; expected one of {ANTE_STYLES}")
+        # Only consulted by the "blinds" forced-bet step. "big_blind": the big
+        # blind posts one ante for the table. "traditional": every dealt-in
+        # player posts it. Ante-only, bomb-pot and stud games always collect
+        # from every player.
+        self.ante_style = ante_style
 
         # Stud 4th-street open-pair double bet (Robert's Rules 8.7), from config
         self.betting.open_pair_double_rule = bool(getattr(self.rules.forced_bets, "openPairDoubleBet", False))
@@ -1327,6 +1340,19 @@ class Game:
 
         elif bet_type == "blinds":
             positions = self.table.get_position_order()
+            traditional_antes = self.ante_style == "traditional"
+
+            # Traditional antes: every dealt-in player posts, before the blinds
+            # (so a short stack's chips go to the ante first).
+            if traditional_antes and self.ante and self.ante > 0:
+                for player in positions:
+                    if not player.is_active:
+                        continue
+                    amount = min(self.ante, player.stack)
+                    if amount > 0:
+                        player.stack -= amount
+                        self.betting.place_bet(player.id, amount, player.stack + amount, is_forced=True, is_ante=True)
+                        logger.debug(f"{player.name} posts ante of ${amount}...")
 
             # Determine who posts the blind based on betting order
             if self.rules.betting_order.initial == "dealer":
@@ -1372,18 +1398,37 @@ class Game:
                     )
                     logger.debug(f"{blind_player.name} posts {blind_name} of ${blind_amount}...")
 
-            # Post the ante (if configured)
-            if self.ante and self.ante > 0 and ante_player:
+            # Big-blind ante: one player posts the ante for the whole table
+            if not traditional_antes and self.ante and self.ante > 0 and ante_player:
+                # The blind is posted first; a player it put all-in has nothing
+                # left for the ante (and the pot rejects a bet from an all-in player).
                 ante_amount = min(self.ante, ante_player.stack)
-                ante_player.stack -= ante_amount
-                self.betting.place_bet(
-                    ante_player.id, ante_amount, ante_player.stack + ante_amount, is_forced=True, is_ante=True
-                )
-                logger.debug(f"{ante_player.name} posts ante of ${ante_amount}...")
+                if ante_amount > 0:
+                    ante_player.stack -= ante_amount
+                    self.betting.place_bet(
+                        ante_player.id,
+                        ante_amount,
+                        ante_player.stack + ante_amount,
+                        is_forced=True,
+                        is_ante=True,
+                        dead_ante=True,
+                    )
+                    logger.debug(f"{ante_player.name} posts ante of ${ante_amount}...")
 
         elif bet_type == "bring-in":
             bring_in_amount = self.bring_in or self.small_bet  # Use bring_in if set, else small_bet
             bring_in_player = self.table.get_bring_in_player(bring_in_amount)
+            # A player who is all-in for the ante cannot post the bring-in: the
+            # obligation passes clockwise to the next player who has chips.
+            guard = len(self.table.players)
+            while bring_in_player and bring_in_player.stack <= 0 and guard > 0:
+                bring_in_player = self.table.get_next_player_after(bring_in_player.id)
+                guard -= 1
+            if bring_in_player and bring_in_player.stack <= 0:
+                # Everyone is all-in for the ante: no betting this hand.
+                self.current_player = None
+                self.betting.new_round(preserve_current_bet=True)
+                return
             if bring_in_player:
                 self.current_player = bring_in_player
                 # Get all face-up cards for better logging
@@ -1484,7 +1529,14 @@ class Game:
             return
         # Cap-bound players (money cap reached) have chips but can't act — treat
         # them like stack-0 all-ins via the betting manager's effective stack.
-        if not any(self.betting.can_act(p) for p in self.table.players.values()):
+        able = [p for p in self.table.players.values() if self.betting.can_act(p)]
+        if not able:
+            self.current_player = None
+            return
+        # One player with chips, everyone else all-in, and nothing for that
+        # player to call: there is nobody to bet against, so the round is over.
+        # (If they still owe a call they must act — call or fold.)
+        if len(able) == 1 and self.betting.get_required_bet(able[0].id) <= 0:
             self.current_player = None
             return
         guard = len(self.table.players) + 1

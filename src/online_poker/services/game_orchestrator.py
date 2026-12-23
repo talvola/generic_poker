@@ -70,6 +70,10 @@ class GameSession:
         self.has_made_initial_choice: bool = False
         self.dealer_choice_player_id: str | None = None  # who must pick (button player)
 
+        # Counts hands started + actions taken. Whoever is to act at a given
+        # value is one "turn" — used to key per-turn timers (tournaments).
+        self.action_seq: int = 0
+
         logger.info(f"Created game session {self.session_id} for table {table.id}")
 
     def _create_game_instance(self) -> Game:
@@ -405,6 +409,7 @@ class GameSession:
             result = self.game.player_action(user_id, action, amount, cards=cards, declaration_data=declaration_data)
 
             if result.success:
+                self.action_seq += 1
                 self.update_activity()
                 self._record_player_action(user_id, action, amount, round_before)
 
@@ -582,26 +587,31 @@ class GameSession:
             logger.error(f"Cannot load rules for variant {mixed_variant.variant}")
             return
 
-        # Save current state
-        player_data = {}
-        for pid, player in self.game.table.players.items():
-            player_data[pid] = {
-                "name": player.name,
-                "stack": player.stack,
-                "seat": player.position,
-            }
-        button_seat = self.game.table.button_seat
-
-        # Update rules and create new game
+        # Update rules and create new game, carrying the players across
         self.game_rules = new_rules
-        self.game = self.table.create_game_instance_for_variant(new_rules, mixed_variant.betting_structure)
+        self.replace_game(self.table.create_game_instance_for_variant(new_rules, mixed_variant.betting_structure))
 
-        # Restore players
-        for pid, data in player_data.items():
-            self.game.add_player(pid, data["name"], data["stack"], preferred_seat=data["seat"])
+    def replace_game(self, new_game: Game) -> None:
+        """Swap in a new Game between hands, keeping every player's stack and
+        seat and the dealer button.
 
-        # Restore dealer button
-        self.game.table.button_seat = button_seat
+        Used by mixed-game rotation (new variant) and by tournaments (new blind
+        level): the stakes live on the Game, so changing them means a new Game.
+        """
+        old_table = self.game.table
+        new_table = new_game.table
+        # Carrying a stack across is not a buy-in: a player who has won past
+        # the table maximum (or is down to a few chips) keeps their seat.
+        buyin_limits = (new_table.min_buyin, new_table.max_buyin)
+        new_table.min_buyin, new_table.max_buyin = 0, max(buyin_limits[1], 2**62)
+        try:
+            for pid, player in old_table.players.items():
+                seat = old_table.layout.get_player_seat(pid)
+                new_game.add_player(pid, player.name, player.stack, preferred_seat=seat)
+        finally:
+            new_table.min_buyin, new_table.max_buyin = buyin_limits
+        new_table.button_seat = old_table.button_seat
+        self.game = new_game
 
     def increment_variant_hand_count(self) -> None:
         """Increment the hand counter for the current variant in a mixed game."""

@@ -142,6 +142,11 @@ class WebSocketManager:
                 success = self.join_table_room(user_id, table_id)
 
                 if success:
+                    from ..services.tournament_manager import tournament_manager
+
+                    # Back at a tournament table: deal them in again.
+                    tournament_manager.set_sitting_out(table_id, user_id, False)
+
                     # Send current game state
                     game_state = GameStateManager.generate_game_state_view(table_id, user_id)
                     if game_state:
@@ -154,6 +159,19 @@ class WebSocketManager:
             except Exception as e:
                 logger.error(f"Join table error: {e}")
                 emit("error", {"message": "Failed to join table"})
+
+        @self.socketio.on("tournament_sit_out")
+        def handle_tournament_sit_out(data):
+            """A tournament player steps away from, or returns to, their seat."""
+            try:
+                from ..services.tournament_manager import tournament_manager
+
+                table_id = (data or {}).get("table_id")
+                sitting_out = bool((data or {}).get("sitting_out"))
+                if table_id and tournament_manager.set_sitting_out(table_id, current_user.id, sitting_out):
+                    self.broadcast_game_state_update(table_id)
+            except Exception as e:
+                logger.error(f"Tournament sit-out error: {e}")
 
         @self.socketio.on("leave_table")
         def handle_leave_table(data):
@@ -534,6 +552,11 @@ class WebSocketManager:
 
                 user_id = current_user.id
 
+                from ..services.tournament_manager import tournament_manager
+
+                if tournament_manager.is_tournament_table(table_id):
+                    return  # the tournament deals the hands; nobody readies up
+
                 # Update ready status in database
                 from ..services.table_access_manager import TableAccessManager
 
@@ -659,6 +682,9 @@ class WebSocketManager:
                 if not table:
                     emit("error", {"message": "Table not found"})
                     return
+
+                if table.tournament_id:
+                    return  # tournament bots are entrants, added at the start
 
                 if not table.allow_bots:
                     emit("error", {"message": "Table does not allow bots"})
@@ -864,6 +890,18 @@ class WebSocketManager:
         from ..services.game_orchestrator import game_orchestrator
         from ..services.table_access_manager import TableAccessManager
         from ..services.table_manager import TableManager
+        from ..services.tournament_manager import tournament_manager
+
+        if tournament_manager.director_for_table(table_id):
+            # You cannot take tournament chips off the table. A player who walks
+            # away keeps their seat and stack, sits out, and is blinded off; they
+            # can come back any time. (Busted players are only watching.)
+            self.leave_table_room(user_id, table_id)
+            if tournament_manager.set_sitting_out(table_id, user_id, True):
+                self.broadcast_game_action_chat(table_id, f"{username} is sitting out", "player_action")
+                self.broadcast_game_state_update(table_id)
+                return True, "You are sitting out. Your seat and chips stay in the tournament."
+            return True, "Left table"
 
         session = game_orchestrator.get_session(table_id)
         in_game = bool(session and session.game and user_id in session.game.table.players)
@@ -1050,6 +1088,18 @@ class WebSocketManager:
             table_id: ID of the table
         """
         try:
+            from ..services.tournament_manager import tournament_manager
+
+            if tournament_manager.director_for_table(table_id):
+                # Tournament seats are never given up on a disconnect: the player
+                # sits out (their own clock still runs if it is their turn).
+                session_id = self.user_sessions.get(user_id)
+                if session_id and table_id in self.table_rooms:
+                    self.table_rooms[table_id].discard(session_id)
+                tournament_manager.set_sitting_out(table_id, user_id, True, act_now=False)
+                self.broadcast_game_state_update(table_id)
+                return
+
             # Check if user was current player
             from ..services.game_orchestrator import game_orchestrator
             from ..services.game_state_manager import GameStateManager
@@ -1107,10 +1157,15 @@ class WebSocketManager:
             table_id: ID of the table
         """
         try:
+            from ..services.tournament_manager import tournament_manager
+
+            # Arm the action clock for whoever is now to act (tournament tables only).
+            tournament_manager.on_state_broadcast(table_id)
+
             # Get all participants in the table room
             room_sessions = self.table_rooms.get(table_id, set())
 
-            for session_id in room_sessions:
+            for session_id in list(room_sessions):
                 user_id = self.session_users.get(session_id)
                 if user_id:
                     # Get player info to determine if spectator
@@ -1287,7 +1342,11 @@ class WebSocketManager:
         try:
             from ..services.game_orchestrator import game_orchestrator
             from ..services.table_access_manager import TableAccessManager
+            from ..services.tournament_manager import tournament_manager
             from ..services.user_manager import UserManager
+
+            if tournament_manager.is_tournament_table(table_id):
+                return  # only the tournament deals hands at its tables
 
             # Notify that hand is starting
             self.broadcast_to_table(
@@ -1536,6 +1595,15 @@ class WebSocketManager:
                     "timestamp": datetime.utcnow().isoformat() + "Z",
                 },
             )
+
+            # Everyone was all-in from the forced bets alone, so the hand ran
+            # straight to showdown above. No player action will ever arrive to
+            # carry it through the completion hook; do it here.
+            if game.state == game.state.COMPLETE:
+                from ..services.player_action_manager import player_action_manager
+
+                player_action_manager._handle_hand_completion(table_id, session)
+                return
 
             # Trigger bot actions if first player to act is a bot
             from ..services.bot_action_service import BotActionService

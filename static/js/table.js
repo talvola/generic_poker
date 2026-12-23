@@ -8,6 +8,7 @@ class PokerTable {
         this.timer = new PokerTimer(() => {
             // Auto-fold disabled — timer is visual-only for now
         });
+        this.tournament = new PokerTournament(this.store, this.socket, this.timer);
         this.responsive = new PokerResponsive(
             (actionType) => this.handleQuickAction(actionType),
             this.store
@@ -161,7 +162,7 @@ class PokerTable {
             if (this.store.tableId) {
                 this.socket.emit('connect_to_table_room', { table_id: this.store.tableId });
             }
-            if (this._everConnected && this.store.tableId) {
+            if (this._everConnected && this.store.tableId && !this.tournament.active) {
                 // Reconnect (e.g. the server restarted on a deploy): the live game and
                 // its bots were in memory and are gone, while our seat persists in the
                 // DB. Ask for bots and ready status again so play resumes on its own.
@@ -575,10 +576,15 @@ class PokerTable {
 
         this.store.update(data);
 
+        // Tournament tables: the tournament deals the hands and runs the clock.
+        const tournament = data.table_info?.tournament;
+        this.tournament.info = tournament || null;  // seats render before tournament.update()
 
         // Show/hide ready panel based on game phase
         // If no game phase or game is complete/waiting, show ready panel
-        if (!data.game_phase || data.game_phase === 'complete' || data.game_phase === 'waiting') {
+        if (tournament) {
+            this.showReadyPanel(false);
+        } else if (!data.game_phase || data.game_phase === 'complete' || data.game_phase === 'waiting') {
             this.showReadyPanel(true);
             // Request ready status update
             this.requestReadyStatus();
@@ -609,7 +615,9 @@ class PokerTable {
         // "current turn" highlight is enough, with no stressful ticking bar.
         const inPlay = data.current_player && data.game_phase
             && data.game_phase !== 'waiting' && data.game_phase !== 'complete' && data.game_phase !== 'showdown';
-        if (inPlay && data.time_limit) {
+        if (tournament) {
+            this.tournament.update(tournament, data);
+        } else if (inPlay && data.time_limit) {
             // Only restart timer if the current player changed (new turn)
             if (this.timer.currentPlayerId !== data.current_player) {
                 this.timer.start(data.time_limit, data.current_player);
@@ -690,7 +698,10 @@ class PokerTable {
 
         // Build position indicators (D, SB, BB)
         const positionIndicators = this.getPositionIndicators(player.seat_number);
-        const leavingTag = isLeaving ? ' <span class="leaving-indicator">(leaving)</span>' : '';
+        const isAway = this.tournament.isSittingOut(player.user_id);
+        if (isAway && !isDisconnected) playerInfoClass += ' disconnected';
+        const leavingTag = isLeaving ? ' <span class="leaving-indicator">(leaving)</span>'
+            : (isAway ? ' <span class="leaving-indicator">(away)</span>' : '');
 
         // Action badge for the current betting round (color-coded by type).
         // Folds are already shown by the FOLDED indicator, so skip them here.

@@ -95,6 +95,12 @@ class Config:
     # Timeout settings
     ACTION_TIMEOUT_ENABLED = os.environ.get("ACTION_TIMEOUT_ENABLED", "false").lower() == "true"
     ACTION_TIMEOUT_SECONDS = int(os.environ.get("ACTION_TIMEOUT_SECONDS", "30"))
+
+    # Tournaments always run on a clock (unlike cash tables, above).
+    TOURNAMENT_ACTION_SECONDS = int(os.environ.get("TOURNAMENT_ACTION_SECONDS", "25"))
+    TOURNAMENT_TIME_BANK_SECONDS = int(os.environ.get("TOURNAMENT_TIME_BANK_SECONDS", "30"))
+    TOURNAMENT_HAND_DELAY_SECONDS = int(os.environ.get("TOURNAMENT_HAND_DELAY_SECONDS", "6"))
+    TOURNAMENT_START_DELAY_SECONDS = int(os.environ.get("TOURNAMENT_START_DELAY_SECONDS", "8"))
     DISCONNECT_AUTO_FOLD_SECONDS = int(os.environ.get("DISCONNECT_AUTO_FOLD_SECONDS", "30"))
     DISCONNECT_REMOVAL_MINUTES = int(os.environ.get("DISCONNECT_REMOVAL_MINUTES", "10"))
 

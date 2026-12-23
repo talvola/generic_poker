@@ -625,6 +625,10 @@ class PlayerActionManager:
             )
 
             if success:
+                from ..services.tournament_manager import tournament_manager
+
+                tournament_manager.note_player_action(table_id, user_id)
+
                 # Check if we need to advance to the next step (betting round complete)
                 game = session.game
                 if result and hasattr(result, "advance_step") and result.advance_step:
@@ -1109,6 +1113,14 @@ class PlayerActionManager:
 
             # Save hand to database
             self._save_hand_to_database(table_id, session, results_dict, hand_number)
+
+            # A tournament table hands over here: its chips are not cash, so the
+            # stack sync, rebuy prompt and leave handling below do not apply.
+            from ..services.tournament_manager import tournament_manager
+
+            if tournament_manager.director_for_table(table_id):
+                tournament_manager.on_hand_complete(table_id, session)
+                return
 
             # Save session state for recovery after server restart
             self._save_session_state(table_id, session)

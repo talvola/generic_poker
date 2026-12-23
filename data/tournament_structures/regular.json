@@ -1,0 +1,26 @@
+{
+  "displayName": "Regular",
+  "description": "10-minute levels, 1,500 chips. The classic sit-and-go pace.",
+  "startingStack": 1500,
+  "levelSeconds": 600,
+  "levels": [
+    {"blinds": [10, 20], "ante": 0},
+    {"blinds": [15, 30], "ante": 0},
+    {"blinds": [25, 50], "ante": 0},
+    {"blinds": [50, 100], "ante": 100},
+    {"blinds": [75, 150], "ante": 150},
+    {"blinds": [100, 200], "ante": 200},
+    {"blinds": [150, 300], "ante": 300},
+    {"blinds": [200, 400], "ante": 400},
+    {"blinds": [300, 600], "ante": 600},
+    {"blinds": [400, 800], "ante": 800},
+    {"blinds": [600, 1200], "ante": 1200},
+    {"blinds": [800, 1600], "ante": 1600},
+    {"blinds": [1000, 2000], "ante": 2000},
+    {"blinds": [1500, 3000], "ante": 3000},
+    {"blinds": [2000, 4000], "ante": 4000},
+    {"blinds": [3000, 6000], "ante": 6000},
+    {"blinds": [4000, 8000], "ante": 8000},
+    {"blinds": [6000, 12000], "ante": 12000}
+  ]
+}

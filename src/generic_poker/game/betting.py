@@ -138,6 +138,10 @@ class BettingManager(ABC):
         """Get the total pot amount across all pots in the current round."""
         return self.pot.ante_total
 
+    def settle_pots(self) -> None:
+        """Finalise the pot structure before awarding (see Pot.settle)."""
+        self.pot.settle({p.id for p in self.table.players.values() if p.is_active})
+
     def award_pots(
         self, winners: list[Player], side_pot_index: int | None = None, award_amount: int | None = None
     ) -> None:
@@ -294,6 +298,7 @@ class BettingManager(ABC):
         is_forced: bool = False,
         bet_type: BetType = BetType.BIG,
         is_ante: bool = False,
+        dead_ante: bool = False,
     ) -> None:
         """
         Place a bet for a player.
@@ -307,6 +312,8 @@ class BettingManager(ABC):
             is_forced: Whether this is a forced bet (blind/ante)
             bet_type: Type of bet being placed
             is_ante: Whether this is specifically an ante
+            dead_ante: With is_ante, the ante is posted by this one player for
+                the whole table (big-blind ante) and is dead money in the pot
 
         Examples:
             # Round 1: P1 opens for 100
@@ -338,7 +345,10 @@ class BettingManager(ABC):
                 self.last_actor_id = player_id
 
             # Update pot with the ante amount
-            self.pot.add_bet(player_id, amount, is_all_in, stack, is_ante=True)
+            if dead_ante:
+                self.pot.add_dead_ante(player_id, amount_to_add, is_all_in)
+            else:
+                self.pot.add_bet(player_id, amount, is_all_in, stack, is_ante=True)
             self.hand_contributed[player_id] = self.hand_contributed.get(player_id, 0) + amount_to_add
 
         else:
@@ -627,10 +637,18 @@ class LimitBettingManager(BettingManager):
 
         # Stud post-bring-in completion
         if bet_type == BetType.SMALL and amount == self.small_bet and self.betting_round <= 2:
-            return amount <= player_stack
+            # Only the chips still to be added must fit the stack: the bring-in
+            # player completing has part of the small bet in already.
+            return amount - current_bet <= player_stack
 
         # Stud 4th-street open pair: the big bet is also a legal size
         if self.open_pair_double_now() and amount in (self.big_bet, self.current_bet + self.big_bet):
+            return amount - current_bet <= player_stack
+
+        # Once a big bet has gone in on 4th street, raises stay at the big bet
+        # even if the player showing the pair has since folded (get_min_raise
+        # already quotes that size).
+        if self.betting_round == 1 and self.big_increment_engaged and amount == self.current_bet + self.big_bet:
             return amount - current_bet <= player_stack
 
         # Standard limit betting
