@@ -22,8 +22,11 @@ from online_poker.models.table_access import TableAccess
 from online_poker.models.tournament import Tournament, TournamentEntry
 from online_poker.models.transaction import Transaction
 from online_poker.models.user import User
+from online_poker.routes.admin_routes import _end_tournament_at
 from online_poker.routes.auth_routes import auth_bp
+from online_poker.routes.game_routes import game_bp
 from online_poker.routes.lobby_routes import lobby_bp
+from online_poker.routes.table_routes import table_bp
 from online_poker.routes.tournament_routes import tournament_bp
 from online_poker.services.bot_action_service import BotActionService
 from online_poker.services.game_orchestrator import GameOrchestrator, game_orchestrator
@@ -54,6 +57,8 @@ def app(monkeypatch):
     app.register_blueprint(auth_bp, url_prefix="/auth")
     app.register_blueprint(lobby_bp)
     app.register_blueprint(tournament_bp)
+    app.register_blueprint(table_bp, url_prefix="/table")
+    app.register_blueprint(game_bp, url_prefix="/game")
     init_websocket_manager(SocketIO(app, logger=False, engineio_logger=False))
 
     @app.before_request
@@ -136,13 +141,20 @@ def play_hand(table_id: str, rng: random.Random, humans_time_out: bool = True) -
         player_action_manager._handle_hand_completion(table_id, session)
 
 
+SECONDS_PER_HAND = 20
+
+
 def play_out(tournament: Tournament, seed: int = 1, max_hands: int = 400) -> None:
     random.seed(seed)
     rng = random.Random(seed)
     table_id = tournament_manager.tournament_tables[tournament.id]
-    for _ in range(max_hands):
+    director = tournament_manager.directors[tournament.id]
+    for hand in range(max_hands):
         if tournament.state != Tournament.STATE_RUNNING:
             return
+        # No timers run here, so move the tournament clock by hand: without
+        # rising blinds a split-pot game can need more hands than the cap.
+        director.clock.set_elapsed(max(director.clock.elapsed(), hand * SECONDS_PER_HAND))
         play_hand(table_id, rng)
     raise AssertionError("tournament did not finish")
 
@@ -618,3 +630,121 @@ class TestCashTablesUnaffected:
         }
         assert sorted(stacks.values()) in ([0, 2], [1, 1])
         assert stacks == {p.id: p.stack for p in session.game.table.players.values()}
+
+
+def login(app, user: User):
+    client = app.test_client()
+    response = client.post("/auth/api/login", json={"username": user.username, "password": "password123"})
+    assert response.status_code == 200
+    return client
+
+
+class TestTournamentTableIsProtected:
+    """Every route that can remove a player, a seat or a session on a cash
+    table must leave a running tournament intact (or end it with refunds)."""
+
+    @pytest.fixture
+    def running(self, app):
+        alice, bob, carol = make_user("alice"), make_user("bob"), make_user("carol")
+        t = new_sng(alice, seats=3)
+        tournament_manager.register(t, bob)
+        tournament_manager.register(t, carol)  # full: starts by itself
+        table_id = tournament_manager.tournament_tables[t.id]
+        assert tournament_manager.deal_next_hand(table_id)
+        return t, table_id, alice, bob, carol
+
+    def _assert_intact(self, t, table_id, users):
+        session = game_orchestrator.get_session(table_id)
+        assert session is not None and not session.is_paused
+        director = tournament_manager.directors[t.id]
+        assert t.state == Tournament.STATE_RUNNING
+        assert set(session.game.table.players) == {u.id for u in users}
+        in_play = sum(b.amount for b in session.game.betting.current_bets.values())
+        stacks = sum(p.stack for p in session.game.table.players.values())
+        assert stacks + in_play + session.game.betting.get_total_pot() >= director.total_chips() or stacks > 0
+        for user in users:
+            access = TableAccess.query.filter_by(table_id=table_id, user_id=user.id).one()
+            assert access.is_active
+            assert user.bankroll == 900  # buy-in still held, nothing paid out
+
+    @pytest.mark.parametrize("path", ["/game/sessions/{id}/leave", "/table/{id}/leave", "/api/tables/{id}/leave"])
+    def test_every_leave_route_only_sits_the_player_out(self, app, running, path):
+        t, table_id, alice, bob, carol = running
+        response = login(app, bob).post(path.format(id=table_id), json={})
+        assert response.status_code == 200
+        self._assert_intact(t, table_id, (alice, bob, carol))
+        assert tournament_manager.directors[t.id].entries[bob.id].sitting_out
+
+    def test_services_refuse_to_remove_a_tournament_player(self, app, running):
+        t, table_id, alice, bob, carol = running
+        session = game_orchestrator.get_session(table_id)
+        assert session.remove_player(bob.id, "Player left") == (False, "Tournament seats cannot be given up")
+        session.handle_player_disconnect(bob.id)
+        session.handle_player_disconnect(carol.id)  # would pause a cash game
+        self._assert_intact(t, table_id, (alice, bob, carol))
+
+    def test_session_cannot_be_deleted_under_a_tournament(self, app, running):
+        t, table_id, alice, bob, carol = running
+        assert login(app, bob).delete(f"/game/sessions/{table_id}").status_code == 403  # not the creator
+        assert login(app, alice).delete(f"/game/sessions/{table_id}").status_code == 409  # creator, but live
+        assert game_orchestrator.remove_session(table_id) is False
+        assert game_orchestrator.cleanup_inactive_sessions(timeout_minutes=0) == 0
+        self._assert_intact(t, table_id, (alice, bob, carol))
+
+    def test_cash_session_delete_needs_the_creator(self, app):
+        alice, bob = make_user("alice"), make_user("bob")
+        table, _ = TestCashTablesUnaffected()._cash_table(alice, bob)
+        assert login(app, bob).delete(f"/game/sessions/{table.id}").status_code == 403
+        assert game_orchestrator.get_session(table.id) is not None
+        assert login(app, alice).delete(f"/game/sessions/{table.id}").status_code == 200
+
+    def test_creator_has_no_host_powers(self, app, running):
+        t, table_id, alice, bob, carol = running
+        client = login(app, alice)
+        for method, path, body in (
+            ("post", "kick", {"player_id": bob.id}),
+            ("post", "close", {}),
+            ("post", "transfer-host", {"new_host_id": bob.id, "new_creator_id": bob.id}),
+            ("put", "settings", {"name": "Mine now", "is_private": True}),
+            ("put", "visibility", {"is_private": True}),
+        ):
+            response = getattr(client, method)(f"/table/{table_id}/{path}", json=body)
+            assert response.status_code in (400, 403), (path, response.status_code)
+        for call in (
+            lambda: TableManager.kick_player(table_id, alice.id, bob.id),
+            lambda: TableManager.close_table(table_id, alice.id),
+            lambda: TableManager.transfer_host_privileges(table_id, alice.id, bob.id),
+            lambda: TableManager.update_table_settings(table_id, alice.id, {"name": "Mine now"}),
+            lambda: TableManager.update_table_visibility(table_id, alice.id, True),
+        ):
+            ok, message = call()
+            assert not ok and "tournament" in message
+        table = db.session.get(PokerTable, table_id)
+        assert (table.name, table.creator_id, table.is_private) == ("Test SNG", alice.id, False)
+        self._assert_intact(t, table_id, (alice, bob, carol))
+
+    def test_lost_session_refunds_instead_of_hanging(self, app, running):
+        t, table_id, alice, bob, carol = running
+        game_orchestrator.sessions.pop(table_id)  # however it happened
+        assert tournament_manager.deal_next_hand(table_id) is False
+        assert t.state == Tournament.STATE_CANCELLED
+        assert [u.bankroll for u in (alice, bob, carol)] == [1000, 1000, 1000]
+
+    def test_failure_while_settling_a_hand_refunds(self, app, running, monkeypatch):
+        t, table_id, alice, bob, carol = running
+        director = tournament_manager.directors[t.id]
+
+        def boom(*args, **kwargs):
+            raise TournamentError("table 1 is not in a hand")
+
+        monkeypatch.setattr(director, "on_hand_complete", boom)
+        tournament_manager.on_hand_complete(table_id, game_orchestrator.get_session(table_id))
+        assert t.state == Tournament.STATE_CANCELLED
+        assert [u.bankroll for u in (alice, bob, carol)] == [1000, 1000, 1000]
+
+    def test_admin_close_ends_the_tournament_with_refunds(self, app, running):
+        t, table_id, alice, bob, carol = running
+        _end_tournament_at(db.session.get(PokerTable, table_id))
+        assert t.state == Tournament.STATE_CANCELLED
+        assert game_orchestrator.get_session(table_id) is None
+        assert [u.bankroll for u in (alice, bob, carol)] == [1000, 1000, 1000]

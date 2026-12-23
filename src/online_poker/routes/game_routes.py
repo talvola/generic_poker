@@ -88,6 +88,20 @@ def remove_session(table_id: str):
         JSON response with removal result
     """
     try:
+        from ..database import db
+        from ..models.table import PokerTable
+        from ..services.tournament_manager import tournament_manager
+
+        # Tearing down a session ends the game for everyone seated: only the
+        # table's creator or an admin may, and never under a live tournament
+        # (that ends through the tournament, which refunds its entrants).
+        table = db.session.get(PokerTable, table_id)
+        is_admin = bool(getattr(current_user, "is_admin", False))
+        if not is_admin and not (table and table.creator_id == current_user.id):
+            return jsonify({"success": False, "error": "Not allowed"}), 403
+        if tournament_manager.is_running_at(table_id):
+            return jsonify({"success": False, "error": "A tournament is running at this table"}), 409
+
         success = game_orchestrator.remove_session(table_id)
 
         if not success:

@@ -20,6 +20,19 @@ from ..services.table_manager import TableManager
 admin_bp = Blueprint("admin", __name__, template_folder="../../templates/admin")
 
 
+def _end_tournament_at(table) -> None:
+    """A live tournament ends through its manager, which refunds the entrants;
+    only then may an admin action take the table's session away."""
+    if not table.tournament_id:
+        return
+    from ..models.tournament import Tournament
+    from ..services.tournament_manager import tournament_manager
+
+    tournament = db.session.get(Tournament, table.tournament_id)
+    if tournament and tournament.state == Tournament.STATE_RUNNING:
+        tournament_manager.abort(tournament, "an admin closing its table")
+
+
 def admin_required(f):
     """Decorator that requires the user to be an admin."""
 
@@ -313,6 +326,7 @@ def api_purge_all_tables():
     tables = db.session.query(PokerTable).all()
     for table in tables:
         try:
+            _end_tournament_at(table)
             if game_orchestrator.clear_session(table.id):
                 sessions_cleared += 1
         except Exception as e:
@@ -356,6 +370,8 @@ def api_close_table(table_id):
     if not table:
         return jsonify({"success": False, "message": "Table not found"}), 404
 
+    _end_tournament_at(table)
+
     # Clear game session if active
     try:
         from ..services.game_orchestrator import game_orchestrator
@@ -397,6 +413,8 @@ def api_delete_table(table_id):
         return jsonify({"success": False, "message": "Table not found"}), 404
 
     table_name = table.name
+
+    _end_tournament_at(table)
 
     # Clear game session if active
     try:

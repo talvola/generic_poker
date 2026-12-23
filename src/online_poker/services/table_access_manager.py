@@ -372,6 +372,15 @@ class TableAccessManager:
             if not access_record:
                 return False, "Not at this table"
 
+            # A seat in a running tournament is never given up: leaving means
+            # sitting out (blinded off, seat and chips kept). This is the shared
+            # service every leave route ends in, so none of them can bypass it.
+            from .tournament_manager import tournament_manager
+
+            if tournament_manager.is_running_at(table_id):
+                tournament_manager.set_sitting_out(table_id, user_id, True)
+                return True, "You are sitting out; your seat stays in the tournament"
+
             # Get user for bankroll update
             user_manager = UserManager()
             user = user_manager.get_user_by_id(user_id)

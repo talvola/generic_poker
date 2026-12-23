@@ -122,17 +122,31 @@ class GameSession:
             logger.error(f"Failed to add player {user_id} to session {self.session_id}: {e}")
             return False, str(e)
 
-    def remove_player(self, user_id: str, reason: str = "Left game") -> tuple[bool, str]:
+    def _tournament_running(self) -> bool:
+        """True while this session's table is playing a live tournament."""
+        from .tournament_manager import tournament_manager
+
+        return tournament_manager.is_running_at(self.table.id)
+
+    def remove_player(
+        self, user_id: str, reason: str = "Left game", *, tournament_elimination: bool = False
+    ) -> tuple[bool, str]:
         """Remove a player from the game session.
 
         Args:
             user_id: User ID of the player to remove
             reason: Reason for removal
+            tournament_elimination: Set only by TournamentManager. In a running
+                tournament a seat (and its chips) leaves the game only by busting;
+                every other caller is refused, whichever route it came through.
 
         Returns:
             Tuple of (success, error_message)
         """
         try:
+            if not tournament_elimination and self._tournament_running():
+                return False, "Tournament seats cannot be given up"
+
             if user_id not in self.connected_players:
                 return False, "Player not in game"
 
@@ -482,7 +496,9 @@ class GameSession:
         """Check if the game should be paused."""
         active_player_count = len(self.connected_players)
 
-        if active_player_count < 2:
+        # A tournament plays on regardless of who is connected (absent players
+        # are blinded off), so nobody can freeze it by disconnecting.
+        if active_player_count < 2 and not self._tournament_running():
             self.is_paused = True
             self.pause_reason = "Insufficient players (need at least 2)"
             logger.info(f"Game session {self.session_id} paused: {self.pause_reason}")
@@ -811,6 +827,15 @@ class GameOrchestrator:
         Returns:
             True if session was removed, False if not found
         """
+        from .tournament_manager import tournament_manager
+
+        # A live tournament's session holds every entrant's chips. It goes away
+        # only through TournamentManager (finish, or abort with refunds), both of
+        # which have ended the tournament by the time they call this.
+        if tournament_manager.is_running_at(table_id):
+            logger.warning(f"Refused to remove the session of running tournament table {table_id}")
+            return False
+
         with self.session_lock:
             session = self.sessions.pop(table_id, None)
             if session:
@@ -871,8 +896,10 @@ class GameOrchestrator:
         with self.session_lock:
             inactive_sessions = []
 
+            from .tournament_manager import tournament_manager
+
             for table_id, session in self.sessions.items():
-                if session.is_inactive(timeout_minutes):
+                if session.is_inactive(timeout_minutes) and not tournament_manager.is_running_at(table_id):
                     inactive_sessions.append(table_id)
 
             cleaned_count = 0

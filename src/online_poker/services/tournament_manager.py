@@ -482,10 +482,16 @@ class TournamentManager:
         from .table_manager import TableManager
 
         director = self.director_for_table(table_id)
-        session = game_orchestrator.get_session(table_id)
-        if not director or not session or not session.game:
+        if not director:
             return False
         tournament = db.session.get(Tournament, self.table_tournaments[table_id])
+        session = game_orchestrator.get_session(table_id)
+        if not session or not session.game:
+            # The table is gone but the buy-ins are still held: never leave
+            # that hanging, give the money back.
+            if director.state == TournamentState.RUNNING:
+                self.abort(tournament, "its table closing")
+            return False
         directive = director.next_directive(TABLE_NO)
         if directive.action != "deal":
             logger.info(f"Tournament table {table_id} not dealing: {directive.reason}")
@@ -548,6 +554,17 @@ class TournamentManager:
         if not director:
             return
         tournament = db.session.get(Tournament, self.table_tournaments[table_id])
+        try:
+            self._settle_hand(tournament, table_id, session, director)
+        except Exception:
+            # Whatever went wrong, entrants must not be left with their
+            # buy-ins locked in a tournament that will never deal again.
+            logger.exception(f"Tournament {tournament.id}: could not settle a hand")
+            db.session.rollback()
+            if tournament.state == Tournament.STATE_RUNNING:
+                self.abort(tournament, "an internal error")
+
+    def _settle_hand(self, tournament: Tournament, table_id: str, session, director: TournamentDirector) -> None:
         self.turns.pop(table_id, None)
         ws = self._ws()
 
@@ -598,7 +615,7 @@ class TournamentManager:
 
         director = self.directors[tournament.id]
         entry = director.entries[player_id]
-        session.remove_player(player_id, "Eliminated")
+        session.remove_player(player_id, "Eliminated", tournament_elimination=True)
         self._pay(tournament, player_id, place, prize)
         if entry.is_bot:
             bot_manager.remove_bot(player_id)

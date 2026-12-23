@@ -27,6 +27,11 @@ class TableNotFoundError(Exception):
     pass
 
 
+# Host powers (kick, close, transfer, settings) stop at a tournament table: the
+# creator is one entrant among equals once buy-ins are in.
+TOURNAMENT_TABLE_ERROR = "This table belongs to a tournament and is run by the tournament, not its creator"
+
+
 class TableManager:
     """Service class for managing poker tables."""
 
@@ -610,6 +615,9 @@ class TableManager:
             if table.creator_id != user_id:
                 return False, "Only table creator can change visibility"
 
+            if table.tournament_id:
+                return False, TOURNAMENT_TABLE_ERROR
+
             # TODO: Check if hand is in progress (requires game state integration)
             # For now, allow changes anytime
 
@@ -794,6 +802,9 @@ class TableManager:
         if table.creator_id != user_id:
             return False, "Only table creator can modify settings"
 
+        if table.tournament_id:
+            return False, TOURNAMENT_TABLE_ERROR
+
         # Check if hand is in progress
         if TableManager._is_hand_in_progress(table):
             return False, "Cannot modify settings while hand is in progress"
@@ -911,6 +922,10 @@ class TableManager:
             if table.creator_id != creator_id:
                 return False, "Only table creator can kick players"
 
+            # Creating a tournament gives no power over the other entrants.
+            if table.tournament_id:
+                return False, TOURNAMENT_TABLE_ERROR
+
             # Cannot kick yourself
             if creator_id == player_id:
                 return False, "Cannot kick yourself"
@@ -956,6 +971,9 @@ class TableManager:
             # Only current creator can transfer privileges
             if table.creator_id != current_creator_id:
                 return False, "Only current table creator can transfer privileges"
+
+            if table.tournament_id:
+                return False, TOURNAMENT_TABLE_ERROR
 
             # Cannot transfer to yourself
             if current_creator_id == new_creator_id:
@@ -1019,6 +1037,9 @@ class TableManager:
             # Only table creator can close table
             if table.creator_id != creator_id:
                 return False, "Only table creator can close the table"
+
+            if table.tournament_id:
+                return False, TOURNAMENT_TABLE_ERROR
 
             # Check if hand is in progress
             if TableManager._is_hand_in_progress(table):
