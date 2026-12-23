@@ -689,8 +689,13 @@ class TableManager:
             tables = db.session.query(PokerTable).all()
             closed_count = 0
 
+            from .tournament_manager import tournament_manager
+
             for table in tables:
+                if tournament_manager.is_running_at(table.id):
+                    continue  # a live tournament is never closed for idleness
                 if table.is_inactive(timeout_minutes):
+                    tournament_manager.forget_table(table.id)
                     # Notify players before closing
                     TableManager._notify_table_closure(table, "inactivity")
 

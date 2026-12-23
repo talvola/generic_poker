@@ -773,8 +773,16 @@ def cleanup_inactive_sessions():
     try:
         from ..services.player_session_manager import PlayerSessionManager
 
+        # This cashes out and unseats other people: admins only, and never with
+        # a timeout short enough to sweep up players who are merely thinking.
+        if not getattr(current_user, "is_admin", False):
+            return jsonify({"success": False, "error": "Admin access required"}), 403
+
         default_timeout = current_app.config.get("TABLE_INACTIVE_TIMEOUT", 30)
-        timeout_minutes = request.json.get("timeout_minutes", default_timeout) if request.json else default_timeout
+        data = request.get_json(silent=True) or {}
+        timeout_minutes = data.get("timeout_minutes", default_timeout)
+        if isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, int) or timeout_minutes < 5:
+            return jsonify({"success": False, "error": "timeout_minutes must be a whole number, 5 or more"}), 400
         cleaned_count = PlayerSessionManager.cleanup_inactive_sessions(timeout_minutes)
 
         return jsonify(

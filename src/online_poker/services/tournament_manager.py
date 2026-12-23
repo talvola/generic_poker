@@ -615,7 +615,9 @@ class TournamentManager:
 
         director = self.directors[tournament.id]
         entry = director.entries[player_id]
-        session.remove_player(player_id, "Eliminated", tournament_elimination=True)
+        removed, message = session.remove_player(player_id, "Eliminated", tournament_elimination=True)
+        if not removed and player_id in session.game.table.players:
+            raise TournamentError(f"could not remove eliminated player {player_id}: {message}")
         self._pay(tournament, player_id, place, prize)
         if entry.is_bot:
             bot_manager.remove_bot(player_id)

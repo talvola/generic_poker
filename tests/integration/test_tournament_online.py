@@ -748,3 +748,52 @@ class TestTournamentTableIsProtected:
         assert t.state == Tournament.STATE_CANCELLED
         assert game_orchestrator.get_session(table_id) is None
         assert [u.bankroll for u in (alice, bob, carol)] == [1000, 1000, 1000]
+
+
+class TestDisconnectAndCleanupCannotBreakATournament:
+    @pytest.fixture
+    def running(self, app):
+        alice, bob = make_user("alice"), make_user("bob")
+        t = new_sng(alice, seats=2)
+        tournament_manager.register(t, bob)  # full: starts by itself
+        return t, tournament_manager.tournament_tables[t.id], alice, bob
+
+    def test_disconnecting_does_not_save_a_player_from_busting(self, app, running):
+        """Marking yourself disconnected used to leave you in the engine when
+        you busted; the tournament then errored out and refunded everyone."""
+        t, table_id, alice, bob = running
+        session = game_orchestrator.get_session(table_id)
+        assert login(app, bob).post(f"/game/sessions/{table_id}/disconnect", json={}).status_code == 200
+        assert bob.id in session.connected_players and not session.disconnected_players
+        assert tournament_manager.directors[t.id].entries[bob.id].sitting_out
+
+        # Even if the session's books did say "disconnected", busting removes the player.
+        session.connected_players.discard(bob.id)
+        session.disconnected_players[bob.id] = None
+        play_out(t)
+        assert t.state == Tournament.STATE_FINISHED
+        assert sorted(e.place for e in t.entries) == [1, 2]
+        assert alice.bankroll + bob.bankroll == 2000  # one prize pool, no refunds on top
+        assert not Transaction.query.filter_by(transaction_type=Transaction.TYPE_TOURNAMENT_REFUND).count()
+
+    def test_cleanup_sweeps_leave_the_tournament_alone(self, app, running):
+        from online_poker.services.player_session_manager import PlayerSessionManager
+
+        t, table_id, alice, bob = running
+        assert PlayerSessionManager.cleanup_inactive_sessions(0) == 0
+        assert TableAccessManager.cleanup_inactive_access(0) == 0
+        assert TableManager.close_inactive_tables(0) == 0
+        assert db.session.get(PokerTable, table_id) is not None
+        assert game_orchestrator.get_session(table_id) is not None
+        assert TableAccess.query.filter_by(table_id=table_id, is_active=True).count() == 2
+        assert t.state == Tournament.STATE_RUNNING
+
+    def test_game_cleanup_route_is_admin_only(self, app, running):
+        t, table_id, alice, bob = running
+        client = login(app, bob)
+        assert client.post("/game/cleanup", json={"timeout_minutes": 0}).status_code == 403
+        bob.is_admin = True
+        db.session.commit()
+        assert client.post("/game/cleanup", json={"timeout_minutes": 0}).status_code == 400
+        assert client.post("/game/cleanup", json={"timeout_minutes": 30}).status_code == 200
+        assert TableAccess.query.filter_by(table_id=table_id, is_active=True).count() == 2

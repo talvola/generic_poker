@@ -728,8 +728,13 @@ class TableAccessManager:
         try:
             inactive_records = db.session.query(TableAccess).filter(TableAccess.is_active == True).all()
 
+            from .tournament_manager import tournament_manager
+
             cleaned_count = 0
             for record in inactive_records:
+                # Tournament seats are kept for the whole tournament, idle or not.
+                if tournament_manager.is_running_at(record.table_id):
+                    continue
                 if record.is_inactive(timeout_minutes):
                     # Cash out player if they have chips
                     if not record.is_spectator and record.current_stack:

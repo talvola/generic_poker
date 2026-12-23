@@ -147,7 +147,10 @@ class GameSession:
             if not tournament_elimination and self._tournament_running():
                 return False, "Tournament seats cannot be given up"
 
-            if user_id not in self.connected_players:
+            # An elimination must always take the player out of the engine, however
+            # the session happens to be tracking their connection.
+            in_engine = tournament_elimination and user_id in self.game.table.players
+            if user_id not in self.connected_players and not in_engine:
                 return False, "Player not in game"
 
             # Remove from underlying Game
@@ -321,6 +324,14 @@ class GameSession:
         Args:
             user_id: User ID of the disconnected player
         """
+        if self._tournament_running():
+            # A tournament seat is never "disconnected" out of the session's
+            # books: the player sits out and is blinded off until they return.
+            from .tournament_manager import tournament_manager
+
+            tournament_manager.set_sitting_out(self.table.id, user_id, True, act_now=False)
+            return
+
         if user_id in self.connected_players:
             self.connected_players.discard(user_id)
             self.disconnected_players[user_id] = datetime.utcnow()
