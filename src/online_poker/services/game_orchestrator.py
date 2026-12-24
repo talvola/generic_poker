@@ -318,6 +318,11 @@ class GameSession:
         removed = []
         for user_id in list(self.pending_leaves):
             try:
+                # Whatever their connection did meanwhile, a leaver still seated
+                # in the engine must come out, or their chips stay in play.
+                if self.game and user_id in self.game.table.players:
+                    self.disconnected_players.pop(user_id, None)
+                    self.connected_players.add(user_id)
                 if user_id in self.connected_players:
                     self.remove_player(user_id, "Left during hand")
                     removed.append(user_id)
@@ -341,6 +346,9 @@ class GameSession:
 
             tournament_manager.set_sitting_out(self.table.id, user_id, True, act_now=False)
             return
+
+        if user_id in self.pending_leaves:
+            return  # already leaving: folded, removed when the hand ends
 
         if user_id in self.connected_players:
             self.connected_players.discard(user_id)

@@ -580,7 +580,7 @@ class TestHttp:
 class TestCashTablesUnaffected:
     """The cash paths the tournament work touched still behave as before."""
 
-    def _cash_table(self, alice, bob):
+    def _cash_table(self, alice, bob, *more):
         from generic_poker.game.betting import BettingStructure
         from online_poker.models.table_config import TableConfig
 
@@ -591,14 +591,14 @@ class TestCashTablesUnaffected:
                 variant="hold_em",
                 betting_structure=BettingStructure.NO_LIMIT,
                 stakes={"small_blind": 1, "big_blind": 2},
-                max_players=2,
+                max_players=2 if not more else 6,
                 is_private=False,
                 allow_bots=False,
             ),
         )
         ok, message, session = game_orchestrator.create_session(table.id)
         assert ok, message
-        for seat, user in enumerate((alice, bob), start=1):
+        for seat, user in enumerate((alice, bob, *more), start=1):
             ok, message, _ = TableAccessManager.join_table(user.id, table.id, 100, seat_number=seat)
             assert ok, message
             session.add_player(user.id, user.username, 100, seat_number=seat)
@@ -683,6 +683,38 @@ class TestCashTablesUnaffected:
         TableAccessManager._cleanup_table_access(table.id)
         db.session.commit()
         assert db.session.get(User, alice.id).bankroll - before == paid
+
+    def test_leaving_mid_hand_cashes_out_what_is_left_not_the_pre_hand_stack(self, app):
+        """Chips already in the pot stay in the pot: the leaver is paid the
+        engine stack, and cannot buy back in until the hand has finished."""
+        from generic_poker.game.game_state import PlayerAction
+
+        alice, bob, carol = make_user("alice"), make_user("bob"), make_user("carol")
+        table, session = self._cash_table(alice, bob, carol)
+        get_websocket_manager()._begin_hand(table.id, session)
+
+        # The first player to act calls, then leaves with chips in the pot.
+        leaver = next(u for u in (alice, bob, carol) if u.id == session.game.current_player.id)
+        action, amount, _ = next(a for a in session.game.get_valid_actions(leaver.id) if a[0] == PlayerAction.CALL)
+        ok, message, _ = session.process_player_action(leaver.id, action, amount or 0)
+        assert ok, message
+        in_pot = 100 - session.game.table.players[leaver.id].stack
+        assert in_pot > 0 and session.game.state != GameState.COMPLETE
+        before = db.session.get(User, leaver.id).bankroll
+
+        ok, message = get_websocket_manager().perform_leave(leaver.id, leaver.username, table.id)
+        assert ok, message
+        assert db.session.get(User, leaver.id).bankroll - before == 100 - in_pot
+
+        # Still folded in the engine until the hand ends: no new seat yet.
+        assert leaver.id in session.pending_leaves
+        ok, message, _ = TableAccessManager.join_table(leaver.id, table.id, 100, seat_number=1)
+        assert not ok and "still finishing" in message
+
+        # A dropped socket meanwhile must not keep them in the engine afterwards.
+        session.handle_player_disconnect(leaver.id)
+        assert session.process_pending_leaves() == [leaver.id]
+        assert leaver.id not in session.game.table.players
 
 
 def login(app, user: User):

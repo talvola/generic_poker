@@ -4,12 +4,16 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from generic_poker.game.game_state import GameState
+
 from ..database import db
 from ..models.table_access import TableAccess
 from ..services.game_orchestrator import game_orchestrator
 from ..services.table_access_manager import TableAccessManager
 from ..services.table_manager import TableManager
 from ..services.user_manager import UserManager
+
+_HAND_STATES = (GameState.BETTING, GameState.DEALING, GameState.SHOWDOWN, GameState.DRAWING)
 
 logger = logging.getLogger(__name__)
 
@@ -137,10 +141,20 @@ class PlayerSessionManager:
             initial_stack = access_record.current_stack
 
             # Leave game session first
+            settled_by_hand_end = False
             session = game_orchestrator.get_session(table_id)
             if session:
                 if is_spectator:
                     session.remove_spectator(user_id)
+                elif session.game and user_id in session.game.table.players and session.game.state in _HAND_STATES:
+                    # Mid-hand: fold now, leave the engine when the hand ends.
+                    # Pulling a live player out of a running hand breaks the pot.
+                    hand_completed, message = session.mark_player_leaving(user_id)
+                    if hand_completed and session.game.state == GameState.COMPLETE and session.game.get_hand_results():
+                        from .player_action_manager import player_action_manager
+
+                        player_action_manager._handle_hand_completion(table_id, session)
+                        settled_by_hand_end = True  # completion cashed the seat out
                 else:
                     success, message = session.remove_player(user_id, reason)
                     if not success:
@@ -148,7 +162,7 @@ class PlayerSessionManager:
 
             # Leave table (this handles chip cashout)
             success, message = TableAccessManager.leave_table(user_id, table_id)
-            if not success:
+            if not success and not settled_by_hand_end:
                 return False, message, None
 
             # Calculate cashout info

@@ -133,6 +133,15 @@ class TableAccessManager:
             if table.tournament_id:
                 return False, "This is a tournament table. Register for the tournament to play.", None
 
+            # Somebody who left mid-hand is still in the engine, folded, until the
+            # hand ends. A new seat bought now would be overwritten and cashed out
+            # by that old seat's post-hand cleanup.
+            from .game_orchestrator import game_orchestrator
+
+            live_session = game_orchestrator.get_session(table_id)
+            if live_session and user_id in live_session.pending_leaves:
+                return False, "Your last hand at this table is still finishing. Try again in a moment.", None
+
             user_manager = UserManager()
             user = user_manager.get_user_by_id(user_id)
             if not user:
@@ -388,6 +397,17 @@ class TableAccessManager:
                 return False, "User not found"
 
             table = TableManager.get_table_by_id(table_id)
+
+            # The DB stack is only synced when a hand ends. Mid-hand the engine
+            # holds the truth (stack net of what is already in the pot), so cash
+            # out that, never the pre-hand figure.
+            if not access_record.is_spectator and not (table and table.tournament_id):
+                from .game_orchestrator import game_orchestrator
+
+                live_session = game_orchestrator.get_session(table_id)
+                seated = live_session.game.table.players.get(user_id) if live_session and live_session.game else None
+                if seated is not None:
+                    access_record.current_stack = seated.stack
 
             # Cash out chips if player (not spectator)
             if not access_record.is_spectator and access_record.current_stack:
