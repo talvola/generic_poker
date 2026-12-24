@@ -988,6 +988,12 @@ class TableManager:
 
             success, error = TableAccessManager.leave_table(player_id, table_id)
 
+            # If anything re-seated them from the still-active DB row while the
+            # cash-out was committing, take them out again.
+            if success and live_session and live_session.game and player_id in live_session.game.table.players:
+                live_session.mark_player_present(player_id)
+                live_session.remove_player(player_id, "Kicked")
+
             if success:
                 current_app.logger.info(
                     f"Player {player_id} kicked from table {table_id} by {creator_id}. Reason: {reason}"
