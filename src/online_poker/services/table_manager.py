@@ -967,13 +967,20 @@ class TableManager:
             from ..services.table_access_manager import TableAccessManager
 
             live_session = game_orchestrator.get_session(table_id)
-            if live_session and live_session.game and player_id in live_session.game.table.players:
-                live_session.mark_player_present(player_id)
-                removed, error = live_session.remove_player(player_id, "Kicked")
-                if not removed:
-                    return False, error
+            seated = bool(live_session and live_session.game and player_id in live_session.game.table.players)
+            if seated:
+                from generic_poker.game.game_state import GameState
 
+                # The check above is a heuristic; ask the engine itself.
+                if live_session.game.state not in (GameState.WAITING, GameState.COMPLETE):
+                    return False, "Cannot kick players while hand is in progress"
+
+            # Cash out first (it pays the engine stack while they are still
+            # seated), then take them out of the game.
             success, error = TableAccessManager.leave_table(player_id, table_id)
+            if success and seated:
+                live_session.mark_player_present(player_id)
+                live_session.remove_player(player_id, "Kicked")
 
             if success:
                 current_app.logger.info(
