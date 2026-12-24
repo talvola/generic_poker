@@ -149,7 +149,12 @@ class GameSession:
 
             # An elimination must always take the player out of the engine, however
             # the session happens to be tracking their connection.
-            in_engine = tournament_elimination and user_id in self.game.table.players
+            # A player whose socket dropped is still seated in the engine with
+            # their chips: leaving must take them out too, or the chips they were
+            # just cashed out for would stay in play.
+            in_engine = (
+                tournament_elimination or user_id in self.disconnected_players
+            ) and user_id in self.game.table.players
             if user_id not in self.connected_players and not in_engine:
                 return False, "Player not in game"
 
@@ -198,7 +203,12 @@ class GameSession:
         """
         try:
             if user_id not in self.connected_players:
-                return False, "Player not in game"
+                # Socket dropped earlier but still seated: fold them like anyone else.
+                if not (self.game and user_id in self.game.table.players and user_id in self.disconnected_players):
+                    return False, "Player not in game"
+                self.connected_players.add(user_id)
+                self.disconnected_players.pop(user_id, None)
+                self._check_unpause_conditions()
 
             # Check if a hand is in progress
             hand_active = self.game and self.game.state in (
@@ -346,6 +356,8 @@ class GameSession:
         that their absence caused. Returns True if anything changed."""
         if user_id in self.connected_players or not self.game or user_id not in self.game.table.players:
             return False
+        if user_id in self.pending_leaves:
+            return False  # already cashed out; only finishing the hand as a folded seat
         self.connected_players.add(user_id)
         self.disconnected_players.pop(user_id, None)
         self._check_unpause_conditions()

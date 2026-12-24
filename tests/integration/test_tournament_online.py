@@ -660,6 +660,30 @@ class TestCashTablesUnaffected:
         session.handle_player_disconnect(other)
         assert not session.mark_player_present("stranger") and session.is_paused
 
+    def test_leaving_after_a_dropped_socket_takes_the_chips_out_of_play(self, app):
+        """A player whose socket dropped and who then leaves is cashed out, so
+        the engine must stop holding their chips and they cannot be revived."""
+        alice, bob = make_user("alice"), make_user("bob")
+        table, session = self._cash_table(alice, bob)
+        get_websocket_manager()._begin_hand(table.id, session)
+        before = db.session.get(User, alice.id).bankroll
+
+        session.handle_player_disconnect(alice.id)
+        ok, _ = get_websocket_manager().perform_leave(alice.id, "alice", table.id)
+        assert ok
+        paid = db.session.get(User, alice.id).bankroll - before
+        assert paid > 0
+
+        assert not session.mark_player_present(alice.id)
+        assert alice.id not in session.connected_players
+        access = TableAccess.query.filter_by(table_id=table.id, user_id=alice.id).first()
+        assert not access.is_active and access.current_stack == 0
+
+        # Closing the table later pays nobody a second time.
+        TableAccessManager._cleanup_table_access(table.id)
+        db.session.commit()
+        assert db.session.get(User, alice.id).bankroll - before == paid
+
 
 def login(app, user: User):
     client = app.test_client()

@@ -73,6 +73,8 @@ class TableAccess(db.Model):
         self.is_active = False
         self.seat_number = None
         self.is_ready = False
+        # Callers cash the stack out before this; zero it so nothing pays it twice.
+        self.current_stack = 0
 
     def set_ready(self, ready: bool = True) -> None:
         """Set player's ready status."""

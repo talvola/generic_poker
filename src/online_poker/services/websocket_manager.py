@@ -153,9 +153,14 @@ class WebSocketManager:
 
                     game_session = game_orchestrator.get_session(table_id)
                     if game_session and user_id in game_session.disconnected_players:
-                        self.handle_table_reconnect(user_id, table_id)
-                        if game_session.mark_player_present(user_id) or not game_session.is_paused:
-                            self.broadcast_game_state_update(table_id)
+                        from ..services.table_access_manager import TableAccessManager
+
+                        # Only somebody who still holds the seat in the DB comes back.
+                        seat = TableAccessManager.get_user_access(user_id, table_id)
+                        if seat and seat.is_active and not seat.is_spectator:
+                            self.handle_table_reconnect(user_id, table_id)
+                            if game_session.mark_player_present(user_id) or not game_session.is_paused:
+                                self.broadcast_game_state_update(table_id)
 
                     # Send current game state
                     game_state = GameStateManager.generate_game_state_view(table_id, user_id)

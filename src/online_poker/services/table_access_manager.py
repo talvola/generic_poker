@@ -692,12 +692,21 @@ class TableAccessManager:
 
             cleaned_count = 0
             for record in access_records:
-                # Cash out player if they have chips
-                if not record.is_spectator and record.current_stack:
+                # Cash out seated players. A row that already left was paid when it
+                # left, so paying it again here would duplicate the chips.
+                if record.is_active and not record.is_spectator and record.current_stack:
                     user_manager = UserManager()
                     user = user_manager.get_user_by_id(record.user_id)
                     if user:
                         user.update_bankroll(record.current_stack)
+                        db.session.add(
+                            Transaction(
+                                user_id=record.user_id,
+                                amount=record.current_stack,
+                                transaction_type=Transaction.TYPE_CASHOUT,
+                                description="Cash out from closed table",
+                            )
+                        )
                         current_app.logger.info(f"Cashed out ${record.current_stack} for user {record.user_id}")
 
                 # Delete the access record completely to avoid foreign key issues
@@ -713,7 +722,9 @@ class TableAccessManager:
         except Exception as e:
             db.session.rollback()
             current_app.logger.error(f"Failed to cleanup table access for {table_id}: {e}")
-            return 0
+            # Callers delete the table's rows next; never let that happen to
+            # seats that were not cashed out.
+            raise
 
     @staticmethod
     def cleanup_inactive_access(timeout_minutes: int = 30) -> int:
