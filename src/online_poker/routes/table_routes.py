@@ -439,7 +439,15 @@ def leave_table(table_id: str):
         JSON response with leave result
     """
     try:
-        success, error_msg = TableAccessManager.leave_table(user_id=current_user.id, table_id=table_id)
+        # Leaving must take the player out of the live game as well as cash them
+        # out, so go through the same path as the table's Leave button.
+        from ..services.websocket_manager import get_websocket_manager
+
+        ws_manager = get_websocket_manager()
+        if ws_manager:
+            success, error_msg = ws_manager.perform_leave(current_user.id, current_user.username, table_id)
+        else:
+            success, error_msg = TableAccessManager.leave_table(user_id=current_user.id, table_id=table_id)
 
         if not success:
             return jsonify({"success": False, "error": error_msg}), 400

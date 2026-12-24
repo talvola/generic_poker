@@ -716,6 +716,26 @@ class TestCashTablesUnaffected:
         assert session.process_pending_leaves() == [leaver.id]
         assert leaver.id not in session.game.table.players
 
+    def test_a_cashed_out_seat_left_in_the_game_cannot_be_bought_over(self, app):
+        """If a cash-out ever misses the live game, the leftover engine seat
+        blocks a new buy-in mid-hand and is cleared between hands."""
+        alice, bob, carol = make_user("alice"), make_user("bob"), make_user("carol")
+        table, session = self._cash_table(alice, bob, carol)
+        get_websocket_manager()._begin_hand(table.id, session)
+
+        # A DB-only leave: cashed out, still seated in the engine.
+        ok, message = TableAccessManager.leave_table(carol.id, table.id)
+        assert ok, message
+        assert carol.id in session.game.table.players
+
+        ok, message, _ = TableAccessManager.join_table(carol.id, table.id, 100, seat_number=3)
+        assert not ok and "still finishing" in message
+
+        session.game.state = GameState.COMPLETE
+        ok, message, _ = TableAccessManager.join_table(carol.id, table.id, 100, seat_number=3)
+        assert ok, message
+        assert carol.id not in session.game.table.players  # old seat gone before the new one is added
+
 
 def login(app, user: User):
     client = app.test_client()

@@ -4,6 +4,8 @@ from typing import Any
 
 from flask import current_app
 
+from generic_poker.game.game_state import GameState
+
 from ..database import db
 from ..models.table_access import TableAccess
 from ..models.transaction import Transaction
@@ -141,6 +143,26 @@ class TableAccessManager:
             live_session = game_orchestrator.get_session(table_id)
             if live_session and user_id in live_session.pending_leaves:
                 return False, "Your last hand at this table is still finishing. Try again in a moment.", None
+
+            # The same goes for any engine seat with no DB seat behind it (a leave
+            # that never reached the game): its chips were already cashed out, so
+            # it must be gone before a new seat is bought.
+            if not as_spectator and live_session and live_session.game and user_id in live_session.game.table.players:
+                holds_seat = (
+                    db.session.query(TableAccess)
+                    .filter(
+                        TableAccess.table_id == table_id,
+                        TableAccess.user_id == user_id,
+                        TableAccess.is_active == True,
+                        TableAccess.is_spectator == False,
+                    )
+                    .first()
+                )
+                if not holds_seat:
+                    if live_session.game.state not in (GameState.WAITING, GameState.COMPLETE):
+                        return False, "Your last hand at this table is still finishing. Try again in a moment.", None
+                    live_session.mark_player_present(user_id)
+                    live_session.remove_player(user_id, "Stale seat")
 
             user_manager = UserManager()
             user = user_manager.get_user_by_id(user_id)

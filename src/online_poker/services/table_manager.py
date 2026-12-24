@@ -961,7 +961,17 @@ class TableManager:
                 return False, "Cannot kick players while hand is in progress"
 
             # Remove player from table
+            # Take them out of the live game too, or their chips would stay in
+            # play after the cash-out below.
+            from ..services.game_orchestrator import game_orchestrator
             from ..services.table_access_manager import TableAccessManager
+
+            live_session = game_orchestrator.get_session(table_id)
+            if live_session and live_session.game and player_id in live_session.game.table.players:
+                live_session.mark_player_present(player_id)
+                removed, error = live_session.remove_player(player_id, "Kicked")
+                if not removed:
+                    return False, error
 
             success, error = TableAccessManager.leave_table(player_id, table_id)
 
