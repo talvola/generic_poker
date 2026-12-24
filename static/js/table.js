@@ -708,16 +708,16 @@ class PokerTable {
         const lastAction = player.last_action || '';
         const actionType = lastAction.split(' ')[0].toLowerCase().replace('-', '');
         const actionBadge = (lastAction && actionType !== 'fold')
-            ? `<div class="player-action has-action" data-action="${actionType}">${PokerModals.escapeHtml(lastAction)}</div>`
+            ? `<div class="player-action has-action" data-action="${actionType}">${PokerModals.escapeHtml(PokerMoney.text(lastAction))}</div>`
             : '<div class="player-action"></div>';
 
         seat.innerHTML = `
             <div class="${playerInfoClass}">
                 <div class="player-name">${PokerModals.escapeHtml(player.username)}${leavingTag}</div>
-                <div class="player-chips">$${player.chip_stack || player.stack || 0}</div>
+                <div class="player-chips">${PokerMoney.fmt(player.chip_stack || player.stack)}</div>
                 ${actionBadge}
                 ${hasFolded ? '<div class="folded-indicator">FOLDED</div>' : ''}
-                ${player.current_bet > 0 ? `<div class="player-bet">$${player.current_bet}</div>` : ''}
+                ${player.current_bet > 0 ? `<div class="player-bet">${PokerMoney.fmt(player.current_bet)}</div>` : ''}
                 ${positionIndicators}
             </div>
             <div class="player-cards${this._cardCountClasses(player.cards?.length || player.card_count || 0)}">
@@ -1159,7 +1159,10 @@ class PokerTable {
         }
 
         if (!this.store.isMyTurn || this.store.validActions.length === 0) {
-            actionButtons.innerHTML = '<div class=\"waiting-message\">Waiting for your turn...</div>';
+            // A tournament viewer with no live entry (watching, or busted) never gets a turn.
+            const t = this.tournament.info;
+            const watching = t && (!t.you || t.you.status !== 'playing');
+            actionButtons.innerHTML = watching ? '' : '<div class=\"waiting-message\">Waiting for your turn...</div>';
             betControls.style.display = 'none';
             this.drawAction = null;
             return;
@@ -1522,7 +1525,7 @@ class PokerTable {
 
         let buttonsHtml = '';
         if (canBuy) {
-            buttonsHtml += `<button class="action-btn primary buy-btn" data-amount="${cost}">Buy Card ($${cost})</button>`;
+            buttonsHtml += `<button class="action-btn primary buy-btn" data-amount="${cost}">Buy Card (${PokerMoney.fmt(cost)})</button>`;
         }
         if (isOptional || !canBuy) {
             buttonsHtml += `<button class="action-btn secondary stand-pat-btn" data-amount="0">Stand Pat</button>`;
@@ -1535,7 +1538,7 @@ class PokerTable {
 
         container.innerHTML = `
             <div class="draw-controls">
-                <div class="draw-info">${canBuy ? `Buy a replacement card for $${cost}?` : 'Cannot afford to buy'}</div>
+                <div class="draw-info">${canBuy ? `Buy a replacement card for ${PokerMoney.fmt(cost)}?` : 'Cannot afford to buy'}</div>
                 <div class="buy-buttons">${buttonsHtml}</div>
             </div>
         `;
@@ -1629,12 +1632,12 @@ class PokerTable {
         button.dataset.action = actionTypeLower;
 
         // Use display_text if available, otherwise format the action type
-        let buttonText = action.display_text || actionType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        let buttonText = PokerMoney.text(action.display_text) || actionType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
         if (action.type === 'call' && (action.min_amount || action.amount)) {
-            buttonText = `Call $${action.min_amount || action.amount}`;
+            buttonText = `Call ${PokerMoney.fmt(action.min_amount || action.amount)}`;
         } else if (action.type === 'bet' || action.type === 'raise') {
-            buttonText = `${buttonText} $${this.betControls.getBetAmount()}`;
+            buttonText = `${buttonText} ${PokerMoney.fmt(this.betControls.getBetAmount())}`;
         }
 
         button.textContent = buttonText;
@@ -1796,12 +1799,12 @@ class PokerTable {
         const sidePots = document.getElementById('side-pots');
 
         if (potAmount) {
-            potAmount.textContent = `$${data.amount || 0}`;
+            potAmount.textContent = PokerMoney.fmt(data.amount);
         }
 
         if (sidePots && data.side_pots && data.side_pots.length > 0) {
             sidePots.innerHTML = data.side_pots.map(pot =>
-                `<div class=\"side-pot\">Side Pot: $${pot.amount}</div>`
+                `<div class=\"side-pot\">Side Pot: ${PokerMoney.fmt(pot.amount)}</div>`
             ).join('');
         } else if (sidePots) {
             sidePots.innerHTML = '';
@@ -2162,7 +2165,7 @@ class PokerTable {
                             <span class="hand-variant">${PokerModals.escapeHtml(variant)}</span>
                         </div>
                         <div class="hand-summary-right">
-                            <span class="hand-pot">Pot: $${totalPot}</span>
+                            <span class="hand-pot">Pot: ${PokerMoney.fmt(totalPot)}</span>
                             ${winnerDisplay ? `<span class="hand-winner">Won by: ${PokerModals.escapeHtml(winnerDisplay)}</span>` : ''}
                             <span class="hand-time">${time}</span>
                         </div>
@@ -2185,7 +2188,7 @@ class PokerTable {
         if (hand.players && hand.players.length > 0) {
             html += '<div class="hand-detail-section"><strong>Players:</strong><ul class="hand-detail-players">';
             for (const p of hand.players) {
-                html += `<li>${PokerModals.escapeHtml(p.username || 'Unknown')} — $${p.stack || 0}</li>`;
+                html += `<li>${PokerModals.escapeHtml(p.username || 'Unknown')} — ${PokerMoney.fmt(p.stack)}</li>`;
             }
             html += '</ul></div>';
         }
@@ -2207,7 +2210,7 @@ class PokerTable {
                     const sp = this.store.findPlayerByUserId(id);
                     return sp ? sp.username : id.substring(0, 8);
                 });
-                html += `<li>${potLabel}: $${pot.amount} — ${winNames.join(', ')}</li>`;
+                html += `<li>${potLabel}: ${PokerMoney.fmt(pot.amount)} — ${winNames.join(', ')}</li>`;
             }
             html += '</ul></div>';
         }
@@ -2774,6 +2777,7 @@ document.addEventListener('DOMContentLoaded', () => {
 function joinSeat(seatNumber) {
     if (!window.pokerTable || !window.pokerTable.socket) return;
     const cfg = window.pokerConfig || {};
+    if (cfg.isTournament) return;  // tournament seats are assigned, never bought
     const min = cfg.minBuyin || 0;
     const max = cfg.maxBuyin || 0;
     document.getElementById('join-seat-number').textContent = seatNumber;

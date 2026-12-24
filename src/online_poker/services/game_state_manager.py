@@ -119,6 +119,8 @@ class GameStateManager:
             table_info = GameStateManager._get_table_info(session)
             if tournament_info:
                 table_info["tournament"] = tournament_info
+                if tournament_info.get("mixed_game"):  # the tournament runs the rotation
+                    table_info["mixed_game"] = tournament_info["mixed_game"]
 
             # Send a countdown time_limit only when action timeouts are actually
             # enabled. With timeouts off (the default), there is no auto-action, so
@@ -916,11 +918,19 @@ class GameStateManager:
             return 0
 
     @staticmethod
+    def _has_blinds(session: GameSession) -> bool:
+        """Whether the game being played posts blinds (not stud, antes-only or bomb pots)."""
+        forced = getattr(getattr(session.game, "rules", None), "forced_bets", None)
+        return getattr(forced, "style", "blinds") in (None, "blinds")
+
+    @staticmethod
     def _get_small_blind_position(session: GameSession) -> int:
         """Get small blind seat number."""
         try:
             if not session.game or not hasattr(session.game, "table"):
                 return 0
+            if not GameStateManager._has_blinds(session):
+                return 0  # stud and ante-only games have no blinds to badge
 
             from generic_poker.game.table import Position
 
@@ -944,6 +954,8 @@ class GameStateManager:
         try:
             if not session.game or not hasattr(session.game, "table"):
                 return 0
+            if not GameStateManager._has_blinds(session):
+                return 0  # stud and ante-only games have no blinds to badge
 
             from generic_poker.game.table import Position
 

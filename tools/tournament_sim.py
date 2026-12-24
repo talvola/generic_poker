@@ -26,12 +26,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from generic_poker.config.loader import BettingStructure, GameActionType, GameRules
+from generic_poker.config.mixed_game_loader import MixedGameConfig
 from generic_poker.game.game import Game
 from generic_poker.game.game_state import GameState, PlayerAction
-from generic_poker.tournament import BlindStructure, TournamentConfig, TournamentDirector, game_kwargs
+from generic_poker.tournament import (
+    BlindStructure,
+    TournamentConfig,
+    TournamentDirector,
+    game_kwargs,
+    rotation_index,
+)
 from online_poker.services.simple_bot import BotDecision, SimpleBot
 
 CONFIG_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "game_configs")
+MIX_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "mixed_game_configs")
 MAX_ACTIONS_PER_HAND = 1000
 
 
@@ -168,15 +176,31 @@ def run_tournament(
     rng = random.Random(seed)
     if seed is not None:
         random.seed(seed)  # SimpleBot draws from the module-level generator
-    rules = GameRules.from_file(os.path.join(CONFIG_DIR, f"{variant}.json"))
-    structure = BettingStructure(betting_structure)
-    seats = seats or min(entrants, rules.max_players)
-    if seats > rules.max_players:
-        raise SimulationError(f"{rules.game} seats at most {rules.max_players}")
+    # A mixed game (horse, 8_game_mix, ...) plays one game of its rotation per level.
+    mix_file = os.path.join(MIX_DIR, f"{variant}.json")
+    if os.path.exists(mix_file):
+        mix = MixedGameConfig.from_file(mix_file)
+        legs = [
+            (
+                GameRules.from_file(os.path.join(CONFIG_DIR, f"{leg.variant}.json")),
+                BettingStructure(leg.betting_structure),
+            )
+            for leg in mix.rotation
+        ]
+        game_name = mix.display_name
+        max_seats = min([mix.max_players] + [leg_rules.max_players for leg_rules, _ in legs])
+    else:
+        rules = GameRules.from_file(os.path.join(CONFIG_DIR, f"{variant}.json"))
+        legs = [(rules, BettingStructure(betting_structure))]
+        game_name = rules.game
+        max_seats = rules.max_players
+    seats = seats or min(entrants, max_seats)
+    if seats > max_seats:
+        raise SimulationError(f"{game_name} seats at most {max_seats}")
 
     clock = FakeClock()
     config = TournamentConfig(
-        name=f"Sim {rules.game}",
+        name=f"Sim {game_name}",
         buy_in=buy_in,
         structure=BlindStructure.load(structure_name),
         seats_per_table=seats,
@@ -204,10 +228,13 @@ def run_tournament(
         if directive.action != "deal":
             raise SimulationError(f"table held: {directive.reason}")
         if game is None or directive.level_changed:
+            rules, structure = legs[rotation_index(directive.level, len(legs))]
             game = build_game(rules, structure, directive.level, ante_style, director, table_no, button_seat)
             if verbose:
                 lv = directive.level
-                print(f"  level {lv.number}: {lv.small_blind}/{lv.big_blind} ante {lv.ante}")
+                print(
+                    f"  level {lv.number}: {rules.game} ({structure.value}) {lv.small_blind}/{lv.big_blind} ante {lv.ante}"
+                )
         game.table.set_deck_seed(rng.randrange(2**31))
         if director.hands_played > 0:
             game.table.move_button()

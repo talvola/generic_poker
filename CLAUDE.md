@@ -209,6 +209,18 @@ sentinel.
 - **Clock:** tournaments always run an action clock + time bank (`TOURNAMENT_ACTION_SECONDS` etc.),
   independent of `ACTION_TIMEOUT_ENABLED`. Armed from `broadcast_game_state_update`; a timeout
   checks/folds and sits the player out (blinded off, seat kept). Leaving/disconnecting = sitting out.
+- **Mixed-game tournaments** (HORSE, 8-Game, any file-based mix): `Tournament.betting_structure`
+  is `"Mixed"` and `variant` is the mix name. The game changes WITH THE LEVEL
+  (`rotation_index(level, n)`), not per orbit, so the tournament drives the rotation and the
+  table's `GameSession` never has a `mixed_game_config`. Resolve what a level plays with
+  `tournament_manager.game_for_level(tournament, level)`, never `tournament.variant` directly.
+  The tournament table's `variant` / `betting_structure` columns are rewritten at each game change
+  (`_show_game_on_table`) because state views and hand history read them.
+- **Watching:** any logged-in user may open a tournament table (`/table/<id>` skips the seat check
+  when `tournament_id` is set); the state view gives a non-entrant no hole cards and no actions.
+- **Chip display:** tournament chips are not money. The table page formats every amount through
+  `PokerMoney.fmt()` / `PokerMoney.text()` (`game-state-store.js`): "$" on cash tables, plain
+  numbers on tournament tables (`window.pokerConfig.isTournament`). Use it for any new amount.
 - A restart loses live tournaments; `recover_interrupted()` refunds them at startup until #55.
 - `tools/tournament_sim.py` plays whole tournaments offline with chip-conservation invariants —
   persistent short stacks found a dozen engine bugs the cash arena never hits. Run it after
@@ -216,6 +228,8 @@ sentinel.
   online layer with `tournament_manager.auto_schedule = False` (no timers, no bot loop).
 - Engine additions: `Game(ante_style="big_blind"|"traditional")`; BB ante is **dead money**
   (`Pot.add_dead_ante`); pots are re-layered canonically at hand end (`Pot.settle`).
+  Cash tables carry the choice inside the stakes JSON (`stakes["ante_style"]`, no column, #52);
+  the create form offers it only for blinds games (`forced_bet_style` in `/table/variants`).
 - ⚠️ A hand can finish INSIDE `_begin_hand` (everyone all-in from the blinds). `_begin_hand` now
   calls `_handle_hand_completion` itself in that case — keep that when touching hand start.
 

@@ -1042,6 +1042,30 @@ class PokerLobby {
             `;
         }
 
+        // Antes in a blinds game (#52): the amount, and who posts it. Stud,
+        // antes-only and bomb-pot games always collect from every player.
+        const variantField = document.querySelector('#create-table-form [name="variant"]');
+        const chosen = this.variants.find(v => v.name === (variantField ? variantField.value : ''));
+        if (chosen && chosen.forced_bet_style === 'blinds') {
+            if (structure !== 'limit') {
+                stakesInputs.insertAdjacentHTML('beforeend', `
+                    <div class="form-group">
+                        <label for="ante">Ante ($):</label>
+                        <input type="number" id="ante" name="ante" value="0" min="0" step="0.01">
+                    </div>
+                `);
+            }
+            stakesInputs.insertAdjacentHTML('beforeend', `
+                <div class="form-group">
+                    <label for="ante-style">Ante posted by:</label>
+                    <select id="ante-style" name="ante_style">
+                        <option value="big_blind">The big blind, for the whole table</option>
+                        <option value="traditional">Every player (traditional)</option>
+                    </select>
+                </div>
+            `);
+        }
+
         // Betting cap (BACKLOG 6.2.13): show the raise cap for Limit, the
         // per-hand money cap for No-Limit/Pot-Limit.
         const raiseCapGroup = document.getElementById('raise-cap-group');
@@ -1327,10 +1351,13 @@ class PokerLobby {
 
     formatStakes(stakes, structure) {
         const struct = (structure || '').toLowerCase();
+        // ante_style is only stored for blinds games; elsewhere everyone antes.
+        const anteLabel = stakes.ante_style === 'big_blind' ? 'BB ante' : 'ante';
+        const ante = stakes.ante > 0 && stakes.ante_style ? `, ${anteLabel} $${stakes.ante}` : '';
         if (struct === 'limit') {
-            return `$${stakes.small_bet || 0}/$${stakes.big_bet || 0}`;
+            return `$${stakes.small_bet || 0}/$${stakes.big_bet || 0}${ante}`;
         } else {
-            return `$${stakes.small_blind || 0}/$${stakes.big_blind || 0}`;
+            return `$${stakes.small_blind || 0}/$${stakes.big_blind || 0}${ante}`;
         }
     }
 
@@ -1361,6 +1388,11 @@ class PokerLobby {
         } else {
             stakes.small_blind = parseFloat(formData.get('small_blind') || 1);
             stakes.big_blind = parseFloat(formData.get('big_blind') || 2);
+            const ante = parseFloat(formData.get('ante') || 0);
+            if (ante > 0) stakes.ante = ante;
+        }
+        if (stakes.ante > 0 && formData.get('ante_style')) {
+            stakes.ante_style = formData.get('ante_style');
         }
 
         const tableData = {

@@ -36,6 +36,7 @@ from generic_poker.tournament import (
     TournamentError,
     TournamentState,
     game_kwargs,
+    rotation_index,
 )
 
 from ..database import db
@@ -58,6 +59,9 @@ _STRUCTURE_ALIASES = {
 }
 
 TABLE_NO = 1  # single-table tournaments for now (multi-table: GitHub #47)
+# Tournament.betting_structure for a mixed game (HORSE, 8-Game, ...): each game
+# of the rotation brings its own structure, and the game changes with the level.
+MIXED_STRUCTURE = "Mixed"
 MAX_NAME_LENGTH = 60
 MAX_BUY_IN = 1_000_000
 
@@ -182,24 +186,33 @@ class TournamentManager:
             raise TournamentError(f"Name is too long (max {MAX_NAME_LENGTH} characters)")
 
         variant = str(data.get("variant") or "").strip()
-        rules = TableManager.get_variant_rules(variant) if variant else None
-        if not rules:
-            raise TournamentError("Unknown game variant")
-        if TableManager.find_unsupported_action(rules) is not None:
-            raise TournamentError(f"{rules.game} cannot be played online yet")
+        if not variant or ".." in variant or "/" in variant or "\\" in variant:
+            raise TournamentError("Unknown game variant")  # a config name, never a path
+        mix = TableManager.get_mixed_game_config(variant) if TableManager.is_mixed_game(variant) else None
+        if mix:
+            game_name, min_seats, max_seats = self._check_mix(mix)
+            stored_structure = MIXED_STRUCTURE
+        else:
+            rules = TableManager.get_variant_rules(variant)
+            if not rules:
+                raise TournamentError("Unknown game variant")
+            if TableManager.find_unsupported_action(rules) is not None:
+                raise TournamentError(f"{rules.game} cannot be played online yet")
 
-        raw_structure = str(data.get("betting_structure") or "").strip()
-        structure_value = _STRUCTURE_ALIASES.get(raw_structure.lower(), raw_structure)
-        try:
-            betting_structure = BettingStructure(structure_value)
-        except ValueError:
-            raise TournamentError("Unknown betting structure") from None
-        if betting_structure not in rules.betting_structures:
-            raise TournamentError(f"{rules.game} cannot be played {betting_structure.value}")
+            raw_structure = str(data.get("betting_structure") or "").strip()
+            structure_value = _STRUCTURE_ALIASES.get(raw_structure.lower(), raw_structure)
+            try:
+                betting_structure = BettingStructure(structure_value)
+            except ValueError:
+                raise TournamentError("Unknown betting structure") from None
+            if betting_structure not in rules.betting_structures:
+                raise TournamentError(f"{rules.game} cannot be played {betting_structure.value}")
+            game_name, min_seats, max_seats = rules.game, max(2, rules.min_players), rules.max_players
+            stored_structure = betting_structure.value
 
         seats = self._int(data.get("seats"), "seats")
-        if not rules.min_players <= seats <= rules.max_players or seats < 2:
-            raise TournamentError(f"{rules.game} seats {max(2, rules.min_players)} to {rules.max_players} players")
+        if not min_seats <= seats <= max_seats:
+            raise TournamentError(f"{game_name} seats {min_seats} to {max_seats} players")
 
         buy_in = self._int(data.get("buy_in"), "buy-in")
         if not 0 <= buy_in <= MAX_BUY_IN:
@@ -227,7 +240,7 @@ class TournamentManager:
             format=Tournament.FORMAT_SIT_AND_GO,
             state=Tournament.STATE_REGISTERING,
             variant=variant,
-            betting_structure=betting_structure.value,
+            betting_structure=stored_structure,
             seats_per_table=seats,
             max_entrants=seats,
             buy_in=buy_in,
@@ -250,6 +263,68 @@ class TournamentManager:
         self._announce(tournament)
         logger.info(f"Tournament {tournament.name!r} ({tournament.id}) created by {creator.username}")
         return tournament
+
+    @staticmethod
+    def _check_mix(mix) -> tuple[str, int, int]:
+        """A mixed game is playable as a tournament when every game in it is.
+        Returns (display name, fewest seats, most seats)."""
+        from .table_manager import TableManager
+
+        if mix.dealers_choice or not mix.rotation:
+            raise TournamentError(f"{mix.display_name} cannot be played as a tournament")
+        min_seats, max_seats = max(2, mix.min_players), mix.max_players
+        for leg in mix.rotation:
+            rules = TableManager.get_variant_rules(leg.variant)
+            if not rules or TableManager.find_unsupported_action(rules) is not None:
+                raise TournamentError(f"{mix.display_name} includes a game that cannot be played online yet")
+            try:
+                structure = BettingStructure(leg.betting_structure)
+            except ValueError:
+                raise TournamentError(f"{mix.display_name} has an unknown betting structure") from None
+            if structure not in rules.betting_structures:
+                raise TournamentError(f"{rules.game} cannot be played {structure.value}")
+            min_seats, max_seats = max(min_seats, rules.min_players), min(max_seats, rules.max_players)
+        if min_seats > max_seats:
+            raise TournamentError(f"{mix.display_name} cannot be played as a tournament")
+        return mix.display_name, min_seats, max_seats
+
+    @staticmethod
+    def mix_for(tournament: Tournament):
+        """The rotation a mixed-game tournament plays; None for a single game."""
+        from .table_manager import TableManager
+
+        if tournament.betting_structure != MIXED_STRUCTURE:
+            return None
+        return TableManager.get_mixed_game_config(tournament.variant)
+
+    @staticmethod
+    def game_for_level(tournament: Tournament, level) -> tuple[Any, BettingStructure, int | None]:
+        """What a level plays: (rules, betting structure, rotation index).
+
+        A single-game tournament plays its game at every level (index None). A
+        mixed game moves to the next game of its rotation with each level."""
+        from .table_manager import TableManager
+
+        mix = TournamentManager.mix_for(tournament)
+        if not mix:
+            rules = TableManager.get_variant_rules(tournament.variant)
+            return rules, BettingStructure(tournament.betting_structure), None
+        index = rotation_index(level, len(mix.rotation))
+        leg = mix.rotation[index]
+        return TableManager.get_variant_rules(leg.variant), BettingStructure(leg.betting_structure), index
+
+    @staticmethod
+    def _show_game_on_table(session, tournament: Tournament, rules, betting_structure: BettingStructure, index: int):
+        """Point a mixed tournament's table at the game it now plays, so the
+        state views, rules card and hand history all name the right game."""
+        variant = TournamentManager.mix_for(tournament).rotation[index].variant
+        stored = db.session.get(PokerTable, session.table.id)
+        for table in (session.table, stored):
+            if table is not None:
+                table.variant = variant
+                table.betting_structure = _STRUCTURE_TO_TABLE[betting_structure.value]
+        session.game_rules = rules
+        db.session.commit()
 
     @staticmethod
     def _int(value: Any, label: str) -> int:
@@ -361,10 +436,13 @@ class TournamentManager:
         from .simple_bot import BOT_NAMES
 
         taken = {e.name for e in director.entries.values()}
+        # "Alice Bot" next to a player called alice reads as that player's bot.
+        humans = {e.name.strip().lower() for e in director.entries.values() if not e.is_bot}
+        names = [n for n in BOT_NAMES if n.split()[0].lower() not in humans] or list(BOT_NAMES)
         index = 0
         while not director.is_full:
             bot_id = f"bot_{tournament.id[:8]}_{index}"
-            name = BOT_NAMES[index % len(BOT_NAMES)]
+            name = names[index % len(names)]
             if name in taken:
                 name = f"{name} {index + 1}"
             index += 1
@@ -381,16 +459,15 @@ class TournamentManager:
         """Seat everyone at a new table and schedule the first hand. Returns the table id."""
         from .game_orchestrator import game_orchestrator
         from .simple_bot import bot_manager
-        from .table_manager import TableManager
 
         director = self.get_director(tournament)
         if not director:
             raise TournamentError("The tournament has already started")
         director.start()
 
-        rules = TableManager.get_variant_rules(tournament.variant)
-        betting_structure = BettingStructure(tournament.betting_structure)
         level = director.current_level
+        rules, betting_structure, leg = self.game_for_level(tournament, level)
+        mix = self.mix_for(tournament)
         if betting_structure == BettingStructure.LIMIT:
             stakes = {"small_bet": level.limit_small_bet, "big_bet": level.limit_big_bet, "ante": 0}
         else:
@@ -398,7 +475,8 @@ class TournamentManager:
 
         table = PokerTable(
             name=tournament.name,
-            variant=tournament.variant,
+            # A mixed tournament's table names the game being played right now.
+            variant=mix.rotation[leg].variant if mix else tournament.variant,
             betting_structure=_STRUCTURE_TO_TABLE[betting_structure.value],
             stakes=stakes,
             max_players=tournament.seats_per_table,
@@ -416,6 +494,7 @@ class TournamentManager:
         if not ok or not session:
             raise TournamentError(f"Could not open the tournament table: {message}")
         session.game = Game(**game_kwargs(rules, betting_structure, level, tournament.ante_style))
+        session.game_rules = rules
 
         bot_type = current_app.config.get("BOT_TYPE", "simple")
         for seated in director.players_at(TABLE_NO):
@@ -479,7 +558,6 @@ class TournamentManager:
         """Ask the director whether this table may deal, and deal. The only way
         a hand starts at a tournament table."""
         from .game_orchestrator import game_orchestrator
-        from .table_manager import TableManager
 
         director = self.director_for_table(table_id)
         if not director:
@@ -500,9 +578,10 @@ class TournamentManager:
         ws = self._ws()
         level = directive.level
         if directive.level_changed and director.hands_played > 0:
-            rules = TableManager.get_variant_rules(tournament.variant)
-            betting_structure = BettingStructure(tournament.betting_structure)
+            rules, betting_structure, leg = self.game_for_level(tournament, level)
             session.replace_game(Game(**game_kwargs(rules, betting_structure, level, tournament.ante_style)))
+            if leg is not None:
+                self._show_game_on_table(session, tournament, rules, betting_structure, leg)
             if ws:
                 ws.broadcast_game_action_chat(
                     table_id, f"*** LEVEL {level.number}: {self.describe_level(tournament, level)} ***", "phase_change"
@@ -539,9 +618,11 @@ class TournamentManager:
     @staticmethod
     def describe_level(tournament: Tournament, level) -> str:
         """Human-readable stakes for a level in this tournament's game."""
-        if tournament.betting_structure == "Limit":
-            return f"limits {level.limit_small_bet}/{level.limit_big_bet}"
-        text = f"blinds {level.small_blind}/{level.big_blind}"
+        rules, betting_structure, leg = TournamentManager.game_for_level(tournament, level)
+        game = f"{rules.game}, " if leg is not None and rules else ""
+        if betting_structure == BettingStructure.LIMIT:
+            return f"{game}limits {level.limit_small_bet}/{level.limit_big_bet}"
+        text = f"{game}blinds {level.small_blind}/{level.big_blind}"
         ante = level.blinds_ante(tournament.ante_style)
         if ante:
             text += f", {'BB ante' if tournament.ante_style == 'big_blind' else 'ante'} {ante}"
@@ -896,8 +977,15 @@ class TournamentManager:
         from .table_manager import TableManager
 
         view = tournament.to_dict()
-        rules = TableManager.get_variant_rules(tournament.variant)
-        view["variant_display"] = rules.game if rules else tournament.variant
+        mix = self.mix_for(tournament)
+        if mix:
+            view["variant_display"] = mix.display_name
+            view["rotation"] = [
+                getattr(TableManager.get_variant_rules(leg.variant), "game", leg.variant) for leg in mix.rotation
+            ]
+        else:
+            rules = TableManager.get_variant_rules(tournament.variant)
+            view["variant_display"] = rules.game if rules else tournament.variant
         view["table_id"] = self.tournament_tables.get(tournament.id)
         director = self.get_director(tournament)
         if director:
@@ -969,6 +1057,24 @@ class TournamentManager:
         view["next_level"] = structure.level(playing + 1).to_dict()
         view["level_text"] = self.describe_level(tournament, structure.level(playing))
         view["next_level_text"] = self.describe_level(tournament, structure.level(playing + 1))
+        mix = self.mix_for(tournament)
+        if mix:
+            from .table_manager import TableManager
+
+            names = [getattr(TableManager.get_variant_rules(leg.variant), "game", leg.variant) for leg in mix.rotation]
+            index = rotation_index(structure.level(playing), len(mix.rotation))
+            # Same shape as a cash mixed table's rotation info: the table page
+            # draws its rotation tracker from it.
+            view["mixed_game"] = {
+                "name": mix.display_name,
+                "current_variant": names[index],
+                "current_variant_index": index,
+                "rotation_variants": names,
+                "rotation_letters": [leg.letter for leg in mix.rotation],
+                "hands_until_rotation": None,  # the game changes with the level
+                "orbit_size": 0,
+                "dealers_choice": False,
+            }
         entry = director.entries.get(viewer_id) if viewer_id else None
         if entry:
             ranked = [e.entry_id for e in director.standings()]

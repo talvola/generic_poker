@@ -488,8 +488,8 @@ class TestPlay:
         if t.state == Tournament.STATE_FINISHED:  # the short stack lost
             assert sorted(e.place for e in t.entries) == [1, 2]
             assert alice.bankroll + bob.bankroll == 2000
-        else:  # it doubled up and plays on
-            assert director.entries[bob.id].chips == 6
+        else:  # it doubled up (or chopped the pot) and plays on
+            assert director.entries[bob.id].chips in (6, 3)
 
     def test_restart_refunds_a_running_tournament(self, app):
         alice, bob = make_user("alice"), make_user("bob")
@@ -630,6 +630,35 @@ class TestCashTablesUnaffected:
         }
         assert sorted(stacks.values()) in ([0, 2], [1, 1])
         assert stacks == {p.id: p.stack for p in session.game.table.players.values()}
+
+    def test_a_dropped_socket_does_not_freeze_a_two_player_hand(self, app):
+        """One brief disconnect pauses a two-player game. The pause used to
+        reject the returning player's own action, so the hand never resumed."""
+        from generic_poker.game.game_state import PlayerAction
+
+        alice, bob = make_user("alice"), make_user("bob")
+        table, session = self._cash_table(alice, bob)
+        get_websocket_manager()._begin_hand(table.id, session)
+        actor = session.game.current_player.id
+        other = bob.id if actor == alice.id else alice.id
+
+        session.handle_player_disconnect(actor)
+        assert session.is_paused
+
+        action, amount, _ = next(a for a in session.game.get_valid_actions(actor) if a[0] == PlayerAction.CALL)
+        ok, message, _ = session.process_player_action(actor, action, amount or 0)
+        assert ok, message
+        assert not session.is_paused and actor in session.connected_players
+
+        # The other player drops and comes back to the table room without acting.
+        session.handle_player_disconnect(other)
+        assert session.is_paused
+        assert session.mark_player_present(other)
+        assert not session.is_paused and not session.disconnected_players
+
+        # Somebody who is not in the hand cannot lift a pause.
+        session.handle_player_disconnect(other)
+        assert not session.mark_player_present("stranger") and session.is_paused
 
 
 def login(app, user: User):
@@ -797,3 +826,200 @@ class TestDisconnectAndCleanupCannotBreakATournament:
         assert client.post("/game/cleanup", json={"timeout_minutes": 0}).status_code == 400
         assert client.post("/game/cleanup", json={"timeout_minutes": 30}).status_code == 200
         assert TableAccess.query.filter_by(table_id=table_id, is_active=True).count() == 2
+
+
+class TestWatchingAndNames:
+    def test_bots_do_not_borrow_an_entrants_name(self, app):
+        alice = UserManager.create_user("alice", "alice@test.com", "password123")
+        alice.bankroll = 1000
+        db.session.commit()
+        t = new_sng(alice)
+        tournament_manager.start_requested(t, alice, fill_bots=True)
+
+        names = [e.name for e in t.entries if e.is_bot]
+        assert len(names) == 5 and len(set(names)) == 5
+        assert "Alice Bot" not in names
+
+    def test_anyone_may_watch_a_tournament_table(self, app, monkeypatch):
+        from online_poker.routes import lobby_routes
+        from online_poker.services.game_state_manager import GameStateManager
+
+        monkeypatch.setattr(
+            lobby_routes, "render_template", lambda name, **ctx: f"page:{ctx['table']['tournament_id']}"
+        )
+        alice, watcher = make_user("alice"), make_user("watcher")
+        t = new_sng(alice)
+        tournament_manager.start_requested(t, alice, fill_bots=True)
+        table_id = tournament_manager.tournament_tables[t.id]
+        assert tournament_manager.deal_next_hand(table_id)
+
+        page = login(app, watcher).get(f"/table/{table_id}")
+        assert page.status_code == 200 and page.get_data(as_text=True) == f"page:{t.id}"
+
+        # A watcher sees the tournament but nobody's hole cards, and cannot act.
+        state = GameStateManager.generate_game_state_view(table_id, watcher.id, True).to_dict()
+        assert "you" not in state["table_info"]["tournament"]
+        assert not state["valid_actions"]
+        assert len(state["players"]) == 6
+        assert all(player["cards"] == [] and player["card_count"] == 2 for player in state["players"])
+        assert watcher.bankroll == 1000
+
+    def test_cash_tables_still_need_a_seat_to_open(self, app):
+        alice, bob, watcher = make_user("alice"), make_user("bob"), make_user("watcher")
+        table, _ = TestCashTablesUnaffected()._cash_table(alice, bob)
+        page = login(app, watcher).get(f"/table/{table.id}")
+        assert page.status_code == 302
+
+
+class TestCashAnteStyle:
+    """#52: a cash blinds game chooses who posts the ante."""
+
+    def _create(self, client, stakes):
+        return client.post(
+            "/api/tables",
+            json={
+                "name": "Ante game",
+                "variant": "hold_em",
+                "betting_structure": "no-limit",
+                "max_players": 6,
+                "stakes": stakes,
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "style, expected", [(None, "big_blind"), ("big_blind", "big_blind"), ("traditional", "traditional")]
+    )
+    def test_style_reaches_the_engine(self, app, style, expected):
+        alice = make_user("alice")
+        stakes = {"small_blind": 1, "big_blind": 2, "ante": 1}
+        if style:
+            stakes["ante_style"] = style
+        created = self._create(login(app, alice), stakes)
+        assert created.status_code in (200, 201), created.get_json()
+        table = db.session.get(PokerTable, created.get_json()["table_id"])
+        game = table.create_game_instance(TableManager.get_table_variant_rules(table))
+        assert game.ante_style == expected and game.ante == 1
+
+    @pytest.mark.parametrize("stakes", [{"ante": 1, "ante_style": "everyone"}, {"ante": -1}, {"ante": "lots"}])
+    def test_bad_ante_settings_rejected(self, app, stakes):
+        alice = make_user("alice")
+        created = self._create(login(app, alice), {"small_blind": 1, "big_blind": 2, **stakes})
+        assert created.status_code == 400, created.get_json()
+
+    def test_traditional_antes_are_posted_by_everyone(self, app):
+        from generic_poker.game.betting import BettingStructure
+        from online_poker.models.table_config import TableConfig
+
+        alice, bob, carol = make_user("alice"), make_user("bob"), make_user("carol")
+        table = TableManager().create_table(
+            alice.id,
+            TableConfig(
+                name="Antes",
+                variant="hold_em",
+                betting_structure=BettingStructure.NO_LIMIT,
+                stakes={"small_blind": 1, "big_blind": 2, "ante": 1, "ante_style": "traditional"},
+                max_players=6,
+                is_private=False,
+                allow_bots=False,
+            ),
+        )
+        ok, message, session = game_orchestrator.create_session(table.id)
+        assert ok, message
+        for seat, user in enumerate((alice, bob, carol), start=1):
+            ok, message, _ = TableAccessManager.join_table(user.id, table.id, 100, seat_number=seat)
+            assert ok, message
+            session.add_player(user.id, user.username, 100, seat_number=seat)
+        assert session.game.ante_style == "traditional"
+        session.game.start_hand()
+        stacks = sorted(p.stack for p in session.game.table.players.values())
+        assert stacks == [97, 98, 99]  # ante 1 each, plus the blinds 1 and 2
+
+
+class TestMixedGameTournaments:
+    """A mixed game (HORSE, 8-Game, ...) plays one game of its rotation per level."""
+
+    @pytest.mark.parametrize("mix, games", [("horse", 5), ("8_game_mix", 8)])
+    def test_the_game_changes_with_the_level(self, app, mix, games):
+        from online_poker.services.game_state_manager import GameStateManager
+
+        alice = make_user("alice")
+        t = new_sng(alice, variant=mix, betting_structure="", seats=6)
+        assert t.betting_structure == "Mixed"
+        view = tournament_manager.public_view(t)
+        assert len(view["rotation"]) == games and view["variant_display"] != mix
+
+        tournament_manager.start_requested(t, alice, fill_bots=True)
+        table_id = tournament_manager.tournament_tables[t.id]
+        director = tournament_manager.directors[t.id]
+        session = game_orchestrator.get_session(table_id)
+        legs = tournament_manager.mix_for(t).rotation
+        assert db.session.get(PokerTable, table_id).variant == legs[0].variant
+
+        random.seed(11)
+        rng = random.Random(11)
+        played = []  # (level number, game) for every hand dealt
+        for hand in range(600):
+            if t.state != Tournament.STATE_RUNNING:
+                break
+            director.clock.set_elapsed(max(director.clock.elapsed(), hand * 60))
+            play_hand(table_id, rng)
+            level = director.config.structure.level(director.table_level_index(1))
+            played.append((level.number, session.game.rules.game))
+            if hand == 0:
+                state = GameStateManager.generate_game_state_view(table_id, alice.id).to_dict()
+                tracker = state["table_info"]["mixed_game"]
+                assert tracker["current_variant_index"] == 0 and len(tracker["rotation_letters"]) == games
+                assert state["table_info"]["tournament"]["level_text"].startswith(tracker["current_variant"])
+
+        assert t.state == Tournament.STATE_FINISHED
+        assert sum(e.prize for e in t.entries) == 600
+        # Every hand played the game its level calls for, and the rotation moved.
+        from online_poker.services.table_manager import TableManager
+
+        for number, game in played:
+            assert game == TableManager.get_variant_rules(legs[(number - 1) % games].variant).game
+        assert len({game for _, game in played}) >= 3
+        # The table row follows the rotation (state views and hand history read it).
+        last_level = played[-1][0]
+        assert db.session.get(PokerTable, table_id).variant == legs[(last_level - 1) % games].variant
+
+    def test_mix_limits_the_seats(self, app):
+        alice = make_user("alice")
+        with pytest.raises(TournamentError, match="seats 2 to"):
+            new_sng(alice, variant="horse", betting_structure="", seats=9)  # stud seats fewer
+
+    @pytest.mark.parametrize("variant", ["../game_configs/hold_em", "no_such_mix", "a/b", ""])
+    def test_unknown_games_rejected(self, app, variant):
+        alice = make_user("alice")
+        with pytest.raises(TournamentError, match="Unknown game variant"):
+            new_sng(alice, variant=variant)
+
+    def test_blind_badges_only_where_there_are_blinds(self, app):
+        from online_poker.services.game_state_manager import GameStateManager
+
+        alice = make_user("alice")
+        t = new_sng(alice, variant="horse", betting_structure="", seats=6)
+        tournament_manager.start_requested(t, alice, fill_bots=True)
+        table_id = tournament_manager.tournament_tables[t.id]
+
+        assert tournament_manager.deal_next_hand(table_id)  # level 1: hold'em
+        state = GameStateManager.generate_game_state_view(table_id, alice.id).to_dict()
+        assert state["small_blind_position"] and state["big_blind_position"]
+
+    def test_stud_level_shows_no_blind_badges(self, app):
+        from online_poker.services.game_state_manager import GameStateManager
+
+        alice = make_user("alice")
+        t = new_sng(alice, variant="horse", betting_structure="", seats=6)
+        tournament_manager.start_requested(t, alice, fill_bots=True)
+        table_id = tournament_manager.tournament_tables[t.id]
+        director = tournament_manager.directors[t.id]
+
+        random.seed(5)
+        play_hand(table_id, random.Random(5))
+        level_seconds = director.config.structure.level(0).duration_seconds
+        director.clock.set_elapsed(2 * level_seconds + 1)  # level 3: razz
+        assert tournament_manager.deal_next_hand(table_id)
+        state = GameStateManager.generate_game_state_view(table_id, alice.id).to_dict()
+        assert state["table_info"]["mixed_game"]["current_variant"] == "Razz"
+        assert state["small_blind_position"] == 0 and state["big_blind_position"] == 0

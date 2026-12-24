@@ -92,6 +92,7 @@ class TableManager:
                     "max_players": rules.max_players,
                     "betting_structures": supported_structures,
                     "deck_type": rules.deck_type,
+                    "forced_bet_style": rules.forced_bets.style,
                 }
                 variants.append(variant_info)
 
@@ -705,7 +706,7 @@ class TableManager:
                     TableAccessManager._cleanup_table_access(table.id)
 
                     # Remove table
-                    db.session.delete(table)
+                    TableManager._delete_table_rows(table)
                     TableManager._custom_variant_rules_cache.pop(table.id, None)
                     closed_count += 1
                     current_app.logger.info(f"Closed inactive table {table.id} ({table.name})")
@@ -718,6 +719,27 @@ class TableManager:
             db.session.rollback()
             current_app.logger.error(f"Failed to close inactive tables: {e}")
             return 0
+
+    @staticmethod
+    def _delete_table_rows(table: PokerTable) -> None:
+        """Delete a table together with everything that points at it.
+
+        Hand history, chat, saved session state and access rows all carry a
+        NOT NULL foreign key to the table, so a table that has seen a single
+        hand cannot be deleted on its own (and the failure used to roll back
+        the whole sweep). Transactions keep their audit trail; only their
+        table reference is cleared. Nothing is cashed out here, and the
+        caller commits."""
+        from ..models.chat import ChatMessage, ChatModerationAction
+        from ..models.game_history import GameHistory
+        from ..models.game_session_state import GameSessionState
+        from ..models.table_access import TableAccess
+        from ..models.transaction import Transaction
+
+        db.session.query(Transaction).filter_by(table_id=table.id).update({"table_id": None})
+        for model in (ChatMessage, ChatModerationAction, GameHistory, GameSessionState, TableAccess):
+            db.session.query(model).filter_by(table_id=table.id).delete()
+        db.session.delete(table)
 
     @staticmethod
     def purge_empty_tables(idle_minutes: int = 30) -> int:
@@ -762,9 +784,8 @@ class TableManager:
                     continue
                 if session:
                     game_orchestrator.remove_session(table.id)
-                # Spectator rows would block the delete via FK
-                db.session.query(TableAccess).filter(TableAccess.table_id == table.id).delete()
-                db.session.delete(table)
+                # Spectator rows, hand history and chat would block the delete via FK
+                TableManager._delete_table_rows(table)
                 TableManager._custom_variant_rules_cache.pop(table.id, None)
                 purged += 1
                 current_app.logger.info(f"Purged empty table {table.id} ({table.name})")

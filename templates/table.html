@@ -340,6 +340,7 @@
             minBuyin: {{ table.minimum_buyin | tojson }},
             maxBuyin: {{ table.maximum_buyin | tojson }},
             creatorId: {{ table.creator_id | tojson }},
+            isTournament: {{ (table.tournament_id is not none) | tojson }},
             currentUserId: {{ current_user.id | tojson if current_user.is_authenticated else 'null' }}
         };
     </script>

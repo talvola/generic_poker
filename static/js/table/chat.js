@@ -34,7 +34,7 @@ class PokerChat {
 
         if (data.type === 'system') {
             messageElement.className = 'chat-message system';
-            messageElement.innerHTML = `<div class="message-text">${PokerModals.escapeHtml(data.message)}</div>`;
+            messageElement.innerHTML = `<div class="message-text">${PokerModals.escapeHtml(PokerMoney.text(data.message))}</div>`;
         } else if (data.type === 'game_action') {
             messageElement.className = 'chat-message game-action';
             const timestamp = new Date(data.timestamp).toLocaleTimeString();
@@ -54,7 +54,7 @@ class PokerChat {
 
             messageElement.innerHTML = `
                 <div class="game-action-content ${actionClass}">
-                    <span class="action-message">${PokerModals.escapeHtml(data.message)}</span>
+                    <span class="action-message">${PokerModals.escapeHtml(PokerMoney.text(data.message))}</span>
                     <span class="action-timestamp">${timestamp}</span>
                 </div>
             `;

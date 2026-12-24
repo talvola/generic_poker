@@ -341,6 +341,17 @@ class GameSession:
             # Check if we need to pause the game
             self._check_pause_conditions()
 
+    def mark_player_present(self, user_id: str) -> bool:
+        """Put a seated player back among the connected ones and lift a pause
+        that their absence caused. Returns True if anything changed."""
+        if user_id in self.connected_players or not self.game or user_id not in self.game.table.players:
+            return False
+        self.connected_players.add(user_id)
+        self.disconnected_players.pop(user_id, None)
+        self._check_unpause_conditions()
+        logger.info(f"Player {user_id} is back in session {self.session_id}")
+        return True
+
     def handle_player_reconnect(self, user_id: str) -> tuple[bool, str]:
         """Handle a player reconnection.
 
@@ -413,18 +424,17 @@ class GameSession:
             Tuple of (success, error_message, action_result)
         """
         try:
+            # A seated player who acts is here, whatever a dropped socket said.
+            # This has to come before the pause check: on a two-player table one
+            # brief disconnect pauses the game, and the pause used to reject the
+            # very action that proves the player is back (the hand froze for good).
+            self.mark_player_present(user_id)
+
             if not self.is_active or self.is_paused:
                 return False, "Game is not active", None
 
             if user_id not in self.connected_players:
-                # Check if player is actually in the game engine (e.g., added by fill_bots
-                # but dropped from connected_players by a brief disconnect/reconnect cycle)
-                if self.game and user_id in self.game.table.players:
-                    self.connected_players.add(user_id)
-                    self.disconnected_players.pop(user_id, None)
-                    logger.info(f"Re-added player {user_id} to connected_players (found in game.table.players)")
-                else:
-                    return False, "Player not in game", None
+                return False, "Player not in game", None
 
             # Capture the betting round before the action so the seat badge is
             # tied to the street it happened on (cleared when the street advances).

@@ -71,3 +71,50 @@ def test_purge_keeps_busy_recent_and_admin_tables(app):
     assert remaining == {"fresh empty", "old seated", "house table"}
     assert db.session.query(TableAccess).filter_by(table_id=old_spectated.id).count() == 0
     assert db.session.query(PokerTable).get(old_empty.id) is None
+
+
+def test_purge_removes_a_table_that_has_history(app):
+    """Hand history, chat and saved state all point at the table. They used to
+    make the delete fail, which rolled back the whole sweep: nothing was purged."""
+    from online_poker.models.chat import ChatMessage
+    from online_poker.models.game_history import GameHistory
+    from online_poker.models.game_session_state import GameSessionState
+    from online_poker.models.transaction import Transaction
+
+    player = _user("player")
+    played = _table(player, "played", 90)
+    _table(player, "old empty", 90)
+    db.session.add_all(
+        [
+            ChatMessage(table_id=played.id, user_id=player.id, message="gg"),
+            GameSessionState(table_id=played.id),
+            Transaction(
+                user_id=player.id,
+                amount=-80,
+                transaction_type=Transaction.TYPE_BUYIN,
+                description="buy-in",
+                table_id=played.id,
+            ),
+        ]
+    )
+    db.session.execute(
+        GameHistory.__table__.insert().values(
+            id="h1",
+            hand_number=1,
+            players="[]",
+            actions="[]",
+            results="{}",
+            variant="hold_em",
+            betting_structure="no-limit",
+            stakes="{}",
+            completed_at=datetime.utcnow(),
+            table_id=played.id,
+        )
+    )
+    db.session.commit()
+
+    assert TableManager.purge_empty_tables(idle_minutes=30) == 2
+    assert db.session.query(PokerTable).count() == 0
+    assert db.session.query(GameHistory).count() == 0 and db.session.query(ChatMessage).count() == 0
+    kept = db.session.query(Transaction).one()  # the audit trail survives, without the table
+    assert kept.table_id is None and kept.amount == -80

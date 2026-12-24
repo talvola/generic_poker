@@ -147,6 +147,16 @@ class WebSocketManager:
                     # Back at a tournament table: deal them in again.
                     tournament_manager.set_sitting_out(table_id, user_id, False)
 
+                    # Back at a cash table after a dropped socket: stop the
+                    # disconnect timers and lift the pause their absence caused.
+                    from ..services.game_orchestrator import game_orchestrator
+
+                    game_session = game_orchestrator.get_session(table_id)
+                    if game_session and user_id in game_session.disconnected_players:
+                        self.handle_table_reconnect(user_id, table_id)
+                        if game_session.mark_player_present(user_id) or not game_session.is_paused:
+                            self.broadcast_game_state_update(table_id)
+
                     # Send current game state
                     game_state = GameStateManager.generate_game_state_view(table_id, user_id)
                     if game_state:

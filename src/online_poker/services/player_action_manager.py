@@ -865,8 +865,6 @@ class PlayerActionManager:
                 action_msg = f"{username} bets ${amount}"
             elif action == PlayerAction.RAISE:
                 action_msg = f"{username} raises to ${amount}"
-            elif action == PlayerAction.ALL_IN:
-                action_msg = f"{username} is all-in for ${amount}"
             elif action == PlayerAction.DRAW:
                 card_count = len(cards) if cards else 0
                 if card_count == 0:

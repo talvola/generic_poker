@@ -178,6 +178,14 @@ class BlindStructure:
         return [cls.load(p.stem) for p in sorted(STRUCTURE_DIR.glob("*.json"))]
 
 
+def rotation_index(level: Level, games: int) -> int:
+    """Which game of a mixed rotation (HORSE, 8-Game, ...) a level plays.
+
+    A mixed tournament changes game with the level, the way live mixed events
+    do: level 1 plays the first game, level 2 the second, and round again."""
+    return (level.number - 1) % games if games > 0 else 0
+
+
 def game_kwargs(
     rules: GameRules, betting_structure: BettingStructure, level: Level, ante_style: str = "big_blind"
 ) -> dict[str, Any]:

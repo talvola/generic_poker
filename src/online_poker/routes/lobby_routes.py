@@ -134,6 +134,13 @@ def create_table():
             if "small_blind" not in stakes or "big_blind" not in stakes:
                 return jsonify({"success": False, "error": "Blind games require small_blind and big_blind"}), 400
 
+        # Ante and who posts it (#52). Both travel with the stakes.
+        ante = stakes.get("ante", 0)
+        if isinstance(ante, bool) or not isinstance(ante, int | float) or ante < 0:
+            return jsonify({"success": False, "error": "Ante must be zero or more"}), 400
+        if "ante_style" in stakes and stakes["ante_style"] not in ("big_blind", "traditional"):
+            return jsonify({"success": False, "error": "Ante style must be big_blind or traditional"}), 400
+
         # Create table config object
         from generic_poker.game.betting import BettingStructure
 
@@ -751,7 +758,9 @@ def table_view(table_id):
             user_access = access
             break
 
-    if not user_access:
+    # Tournaments are public: anyone logged in may watch a tournament table
+    # (the state view hides every hole card from a viewer who is not seated).
+    if not user_access and not table.tournament_id:
         # User doesn't have access, redirect to lobby
         return redirect(url_for("lobby.index"))
 
@@ -781,6 +790,7 @@ def table_view(table_id):
         "players": players,
         "allow_bots": table.allow_bots,
         "creator_id": table.creator_id,
+        "tournament_id": table.tournament_id,
         "minimum_buyin": table.get_minimum_buyin(),
         "maximum_buyin": table.get_maximum_buyin(),
         "get_stakes": table.get_stakes,  # Pass the method for template to call

@@ -161,7 +161,10 @@ class LobbyTournaments {
     // ---------------------------------------------------------------- create
 
     playableVariants() {
-        return (this.lobby.variants || []).filter(v => !v.is_mixed && (v.betting_structures || []).length);
+        // Single games, plus the fixed mixes (HORSE, 8-Game, ...): a mixed
+        // tournament plays one game of its rotation per level.
+        return (this.lobby.variants || []).filter(v =>
+            v.is_mixed ? (v.rotation || []).length > 0 : (v.betting_structures || []).length > 0);
     }
 
     openCreate() {
@@ -202,10 +205,23 @@ class LobbyTournaments {
             return;
         }
         const previousBetting = betting.value;
-        betting.innerHTML = variant.betting_structures.map(s =>
-            `<option value="${this.esc(s)}">${this.esc(s)}</option>`).join('');
-        if (variant.betting_structures.includes(previousBetting)) betting.value = previousBetting;
-        else if (variant.betting_structures.includes('No Limit')) betting.value = 'No Limit';
+        const rotationHint = document.getElementById('tournament-rotation-hint');
+        if (variant.is_mixed) {
+            // Each game in the rotation brings its own betting structure.
+            betting.innerHTML = '<option value="Mixed">Mixed</option>';
+            betting.disabled = true;
+            if (rotationHint) {
+                rotationHint.textContent = `A new game each level: ${variant.rotation.join(' \u2192 ')}`;
+                rotationHint.style.display = '';
+            }
+        } else {
+            betting.disabled = false;
+            if (rotationHint) rotationHint.style.display = 'none';
+            betting.innerHTML = variant.betting_structures.map(s =>
+                `<option value="${this.esc(s)}">${this.esc(s)}</option>`).join('');
+            if (variant.betting_structures.includes(previousBetting)) betting.value = previousBetting;
+            else if (variant.betting_structures.includes('No Limit')) betting.value = 'No Limit';
+        }
 
         const low = Math.max(2, variant.min_players || 2);
         const high = Math.max(low, variant.max_players || 9);
@@ -229,7 +245,8 @@ class LobbyTournaments {
         }
         // Antes exist as a choice only where there are blinds and no fixed limit.
         const betting = document.getElementById('tournament-betting').value;
-        document.getElementById('tournament-ante-group').style.display = betting === 'Limit' ? 'none' : '';
+        document.getElementById('tournament-ante-group').style.display =
+            (betting === 'Limit' || betting === 'Mixed') ? 'none' : '';
 
         const seats = parseInt(document.getElementById('tournament-seats').value, 10) || 0;
         const buyIn = parseInt(document.getElementById('tournament-buyin').value, 10) || 0;
@@ -305,6 +322,8 @@ class LobbyTournaments {
             }
         } else if (t.state === 'running' && t.is_registered && t.table_id) {
             buttons.push(`<button class="btn btn-primary btn-small" data-tournament-action="table" ${id}>Go to table</button>`);
+        } else if (t.state === 'running' && t.table_id) {
+            buttons.push(`<button class="btn btn-secondary btn-small" data-tournament-action="table" ${id}>Watch</button>`);
         }
         buttons.push(`<button class="btn btn-outline btn-small" data-tournament-action="details" ${id}>Details</button>`);
         return buttons.join('');
@@ -385,7 +404,8 @@ class LobbyTournaments {
             <p class="tournament-summary">${this.esc(t.variant_display)} &middot; ${this.esc(t.betting_structure)}
                 &middot; ${t.max_entrants}-player sit &amp; go &middot; buy-in ${t.buy_in ? this.money(t.buy_in) : 'free'}
                 &middot; ${Number(t.starting_stack).toLocaleString()} chips
-                ${t.betting_structure !== 'Limit' ? `&middot; ${t.ante_style === 'big_blind' ? 'big blind ante' : 'traditional antes'}` : ''}</p>
+                ${!['Limit', 'Mixed'].includes(t.betting_structure) ? `&middot; ${t.ante_style === 'big_blind' ? 'big blind ante' : 'traditional antes'}` : ''}</p>
+            ${t.rotation ? `<p class="tournament-summary">A new game each level: ${t.rotation.map(g => this.esc(g)).join(' &rarr; ')}</p>` : ''}
             ${clock}
             <div class="tournament-columns">
                 <div>

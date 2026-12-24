@@ -1,3 +1,16 @@
+// Chip amounts. Cash tables show dollars; tournament chips are not money, so
+// they render as plain numbers and server-written text loses its dollar sign.
+const PokerMoney = {
+    get tournament() { return !!(window.pokerConfig && window.pokerConfig.isTournament); },
+    fmt(amount) {
+        const n = amount || 0;
+        return this.tournament ? Number(n).toLocaleString('en-US') : `$${n}`;
+    },
+    text(str) {
+        return this.tournament && typeof str === 'string' ? str.replace(/\$(?=\d)/g, '') : str;
+    }
+};
+
 // Centralized game state store
 class GameStateStore {
     constructor() {

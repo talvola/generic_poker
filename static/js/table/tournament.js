@@ -158,6 +158,9 @@ class PokerTournament {
         } else if (t.you && t.you.sitting_out) {
             html = '<span>You are sitting out. Your hands are folded and your blinds are still posted.</span>'
                 + '<button class="btn btn-primary btn-sm" id="tournament-back-btn">I\'m back</button>';
+        } else if (t.state === 'running' && !t.you) {
+            html = '<span>You are watching this tournament.</span>'
+                + '<a class="btn btn-secondary btn-sm" href="/">Back to lobby</a>';
         } else if (t.state === 'running' && betweenHands) {
             html = `<span>${t.hands_played ? 'Next hand coming up' : 'Tournament starting. Good luck!'}</span>`;
         }

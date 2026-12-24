@@ -76,6 +76,10 @@ class TableConfig:
 
         # Validate stakes values are non-negative integers
         for key, value in self.stakes.items():
+            if key == "ante_style":  # who posts the ante in a blinds game (#52)
+                if value not in ("big_blind", "traditional"):
+                    raise ValueError(f"Ante style must be 'big_blind' or 'traditional', got {value!r}")
+                continue
             if not isinstance(value, int) or value < 0:
                 raise ValueError(f"Stake '{key}' must be a non-negative integer, got {value}")
 

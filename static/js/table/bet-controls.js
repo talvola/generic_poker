@@ -51,10 +51,10 @@ class PokerBetControls {
         const raiseButton = document.querySelector('.action-btn[data-action="raise"]');
 
         if (betButton) {
-            betButton.textContent = `Bet $${this.betAmount}`;
+            betButton.textContent = `Bet ${PokerMoney.fmt(this.betAmount)}`;
         }
         if (raiseButton) {
-            raiseButton.textContent = `Raise $${this.betAmount}`;
+            raiseButton.textContent = `Raise ${PokerMoney.fmt(this.betAmount)}`;
         }
     }
 

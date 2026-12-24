@@ -214,7 +214,7 @@ class PokerShowdown {
 
         // Header with total pot
         if (handResults.total_pot) {
-            html += `<div class="showdown-bar-header">Showdown &mdash; Pot $${handResults.total_pot}</div>`;
+            html += `<div class="showdown-bar-header">Showdown &mdash; Pot ${PokerMoney.fmt(handResults.total_pot)}</div>`;
         }
 
         // Winners grouped by hand type, so the High and Low halves of a split
@@ -255,8 +255,8 @@ class PokerShowdown {
                 const potType = pot.pot_type === 'main' ? 'Pot' : 'Side pot';
                 const type = (pot.hand_type && !GENERIC.includes(pot.hand_type)) ? pot.hand_type : '';
                 const tag = type ? ` <span class="showdown-type-tag ${typeClass(type)}">${PokerModals.escapeHtml(type)}</span>` : '';
-                const splitNote = pot.split ? ` (split $${Math.floor(pot.amount / pot.winners.length)} each)` : '';
-                html += `<span class="showdown-bar-pot">${potType}${tag}: $${pot.amount} \u2192 ${winnerNames.join(', ')}${splitNote}</span>`;
+                const splitNote = pot.split ? ` (split ${PokerMoney.fmt(Math.floor(pot.amount / pot.winners.length))} each)` : '';
+                html += `<span class="showdown-bar-pot">${potType}${tag}: ${PokerMoney.fmt(pot.amount)} \u2192 ${winnerNames.join(', ')}${splitNote}</span>`;
             });
             html += '</div>';
         }

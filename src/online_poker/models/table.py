@@ -353,7 +353,16 @@ class PokerTable(db.Model):
             )
 
         game_params.update(self._betting_cap_params(betting_structure, stakes_dict))
+        game_params["ante_style"] = self._ante_style(stakes_dict)
         return Game(**game_params)
+
+    @staticmethod
+    def _ante_style(stakes_dict: dict) -> str:
+        """Who posts the ante in a blinds game (#52): the big blind for the whole
+        table (default) or every player. Stored with the stakes; stud, antes-only
+        and bomb-pot games always collect from everyone and ignore it."""
+        style = stakes_dict.get("ante_style")
+        return style if style in ("big_blind", "traditional") else "big_blind"
 
     def create_game_instance_for_variant(self, rules: GameRules, betting_structure_str: str) -> Game:
         """Create a Game instance with a specific betting structure override.
@@ -415,6 +424,7 @@ class PokerTable(db.Model):
             )
 
         game_params.update(self._betting_cap_params(betting_structure, stakes_dict))
+        game_params["ante_style"] = self._ante_style(stakes_dict)
         return Game(**game_params)
 
     def __repr__(self) -> str:

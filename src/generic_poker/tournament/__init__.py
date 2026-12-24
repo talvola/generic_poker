@@ -17,7 +17,13 @@ from generic_poker.tournament.director import (
     TournamentState,
 )
 from generic_poker.tournament.payouts import compute_payouts, payout_percentages
-from generic_poker.tournament.structure import BlindStructure, Level, TournamentClock, game_kwargs
+from generic_poker.tournament.structure import (
+    BlindStructure,
+    Level,
+    TournamentClock,
+    game_kwargs,
+    rotation_index,
+)
 
 __all__ = [
     "BlindStructure",
@@ -36,4 +42,5 @@ __all__ = [
     "compute_payouts",
     "game_kwargs",
     "payout_percentages",
+    "rotation_index",
 ]
