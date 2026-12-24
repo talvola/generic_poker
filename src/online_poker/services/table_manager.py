@@ -975,12 +975,18 @@ class TableManager:
                 if live_session.game.state not in (GameState.WAITING, GameState.COMPLETE):
                     return False, "Cannot kick players while hand is in progress"
 
-            # Cash out first (it pays the engine stack while they are still
-            # seated), then take them out of the game.
-            success, error = TableAccessManager.leave_table(player_id, table_id)
-            if success and seated:
+                # Take them out of the game right away, with nothing in between
+                # that could let a new hand start and deal them in. Between
+                # hands the DB stack is in step with the engine, so the cash-out
+                # below pays the right amount; record it anyway to be sure.
+                stack = live_session.game.table.players[player_id].stack
                 live_session.mark_player_present(player_id)
-                live_session.remove_player(player_id, "Kicked")
+                removed, error = live_session.remove_player(player_id, "Kicked")
+                if not removed:
+                    return False, error
+                TableAccessManager.update_player_stack(player_id, table_id, stack)
+
+            success, error = TableAccessManager.leave_table(player_id, table_id)
 
             if success:
                 current_app.logger.info(
